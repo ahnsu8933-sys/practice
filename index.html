@@ -4752,9 +4752,11 @@ function makeShooter() {
   }
   let trumanChoice = null;
   // last copy · 달무리's afterglow and the warning line · "…싫어" · it slides in front · the beam hits it · "…나도, 그거 할래" · it goes out
-  const TRUMAN_STOP = 1.5, TRUMAN_CLOSE = 2.5, TRUMAN_CLOSE_END = TRUMAN_STOP + TRUMAN_CLOSE;
-  const TRUMAN_LINE = 1.6 + TRUMAN_CLOSE, TRUMAN_AIM = 1.78 + TRUMAN_CLOSE, TRUMAN_GUARD = 2.1 + TRUMAN_CLOSE;
-  const TRUMAN_HIT = 2.49 + TRUMAN_CLOSE, TRUMAN_SAY = 3.0 + TRUMAN_CLOSE, TRUMAN_FADE = 5.0 + TRUMAN_CLOSE, TRUMAN_END = 6.5 + TRUMAN_CLOSE;
+  const TRUMAN_STOP = 1.5, TRUMAN_CLOSE = 3.35, TRUMAN_CLOSE_END = TRUMAN_STOP + TRUMAN_CLOSE;
+  const TRUMAN_DROP_END = 1.12, TRUMAN_APPROACH_START = 1.3;
+  const TRUMAN_AIM_DRAW = 1.40, TRUMAN_DELAY = TRUMAN_CLOSE + TRUMAN_AIM_DRAW - 0.16;
+  const TRUMAN_LINE = 1.6 + TRUMAN_CLOSE, TRUMAN_AIM = 1.78 + TRUMAN_CLOSE, TRUMAN_GUARD = 2.1 + TRUMAN_DELAY;
+  const TRUMAN_HIT = 2.49 + TRUMAN_DELAY, TRUMAN_SAY = 3.0 + TRUMAN_DELAY, TRUMAN_FADE = 5.0 + TRUMAN_DELAY, TRUMAN_END = 6.5 + TRUMAN_DELAY;
   const TRUMAN_GUARD_CONTACT = 78;
   const turretsLeft = () => enemies.some(o => o.type === 'turret' && !o.dead);
   const later = (delay, fn) => timers.push({ t: delay, fn });
@@ -7289,11 +7291,11 @@ function makeShooter() {
       e.burst = 0;
       tone(510, 0.4, 'sine', 0.025, 290);
     }
-    if (before < TRUMAN_STOP + 1.8 && c.t >= TRUMAN_STOP + 1.8 && c.t < TRUMAN_CLOSE_END) {
-      tone(190, 0.48, 'triangle', 0.045, 550);
-    }
     if (before < TRUMAN_CLOSE_END && c.t >= TRUMAN_CLOSE_END) {
       radioToast('관제탑', ENDLESS_TALK.guardWarn, 0, true);
+      tone(190, 0.67, 'triangle', 0.045, 550);
+    }
+    if (before < TRUMAN_AIM && c.t >= TRUMAN_AIM && c.t < TRUMAN_HIT) {
       tone(880, 0.12, 'square', 0.03);
     }
     // the player drifts to a steady place low on the screen; the afterglow stays above them
@@ -7359,8 +7361,8 @@ function makeShooter() {
     }
     const fog = (1 - clamp(age / 0.8, 0, 1)) * clamp(age / 0.07, 0, 1);
     if (fog > 0) for (const sd of [-1, 1]) glowDot(x + sd * (26 + age * 64), y + sd * 13, 58, '96,75,151', fog * 0.61);
-    if (age >= 1.8 && t < TRUMAN_HIT) {
-      const energy = clamp((age - 1.8) / 0.34, 0, 1);
+    if (t >= TRUMAN_CLOSE_END && t < TRUMAN_HIT) {
+      const energy = clamp((t - TRUMAN_CLOSE_END) / 0.67, 0, 1);
       glowDot(x, y + 27, 12 + 6 * energy, '255,81,126', 0.82 * energy);
     }
     if (t >= TRUMAN_AIM && t < TRUMAN_HIT) {
@@ -7370,17 +7372,43 @@ function makeShooter() {
   }
   function drawTrumanMoonCloseup(t, gx, gyTop) {
     const age = t - TRUMAN_STOP;
-    const rise = clamp(age / 0.62, 0, 1);
-    const back = clamp((age - 1.8) / 0.7, 0, 1);
-    const pullback = back * back * (3 - 2 * back);
-    const framing = 1 - pullback;
-    const x = W / 2 + (gx - W / 2) * pullback;
-    const y = H * 0.37 + (gyTop - H * 0.37) * pullback;
-    const scale = 1 + (W * 0.66 / 60 - 1) * (0.84 + 0.16 * rise) * framing;
-    const shade = clamp(age / 0.18, 0, 1) * framing;
-    ctx.fillStyle = `rgba(10,13,33,${0.96 * shade})`; ctx.fillRect(0, 0, W, H);
+    if (!reduceMotion && age < TRUMAN_DROP_END) {
+      const drop = clamp(age / TRUMAN_DROP_END, 0, 1);
+      const travel = drop ** 1.65;
+      const dx = -W * 1.36, dy = H + W * 1.2;
+      const x = W * 1.18 + dx * travel, y = -W * 0.4 + dy * travel;
+      ctx.save(); ctx.translate(x, y); ctx.rotate(-Math.atan2(dx, dy));
+      const strength = Math.min(1, drop * 2.6) * clamp((1 - drop) * 9, 0, 1);
+      const streak = ctx.createLinearGradient(0, -W * 1.15, 0, W * 0.15);
+      streak.addColorStop(0, 'rgba(95,181,255,0)');
+      streak.addColorStop(0.65, `rgba(132,213,255,${0.35 * strength})`);
+      streak.addColorStop(1, `rgba(203,239,255,${0.86 * strength})`);
+      ctx.strokeStyle = streak;
+      for (let i = 0; i < 3; i++) {
+        ctx.lineWidth = 1.5 + i * 1.5;
+        ctx.beginPath();
+        for (const side of [-1, 1]) for (let j = 0; j < 3; j++) {
+          const sx = side * W * (0.18 + i * 0.13 + j * 0.038);
+          ctx.moveTo(sx, -W * (0.61 + j * 0.17 + i * 0.1));
+          ctx.lineTo(sx, W * (0.14 - j * 0.07 - i * 0.15));
+        }
+        ctx.stroke();
+      }
+      const scale = W * 0.66 / 60;
+      ctx.scale(scale, scale);
+      drawTrumanAfterglow(t, 0, 0, 1);
+      ctx.restore();
+      return;
+    }
+    if (age < TRUMAN_APPROACH_START) return;
+    const approach = clamp((age - TRUMAN_APPROACH_START) / (TRUMAN_CLOSE - TRUMAN_APPROACH_START), 0, 1);
+    const ease = 1 - (1 - approach) ** 2;
+    const side = gx < W / 2 ? 1 : -1;
+    const x = reduceMotion ? gx : gx + side * W * 0.23 * (1 - ease);
+    const y = reduceMotion ? gyTop : gyTop - 115 * (1 - ease);
+    const scale = reduceMotion ? 1 : 0.24 + 0.76 * ease;
     ctx.save(); ctx.translate(x, y); ctx.scale(scale, scale);
-    drawTrumanAfterglow(t, 0, 0, framing);
+    drawTrumanAfterglow(t, 0, 0);
     ctx.restore();
   }
   function drawTrumanChoice() {
@@ -7389,10 +7417,16 @@ function makeShooter() {
     const shade = clamp(t / 0.35, 0, 1) * (1 - clamp((t - TRUMAN_FADE) / 1.2, 0, 1));
     ctx.fillStyle = `rgba(14,12,38,${shade * 0.62})`; ctx.fillRect(0, 0, W, H);
     const gyTop = 118;
+    if (!reduceMotion && t >= TRUMAN_STOP && t < TRUMAN_STOP + TRUMAN_APPROACH_START) {
+      drawTrumanMoonCloseup(t, gx, gyTop);
+      label('화면 누르기 ▶', W - 22, H - 32, '#e7dff7', 'right');
+      return;
+    }
     if (t >= TRUMAN_CLOSE_END) drawTrumanAfterglow(t, gx, gyTop);
+    else if (t >= TRUMAN_STOP) drawTrumanMoonCloseup(t, gx, gyTop);
     if (t >= TRUMAN_AIM && t < TRUMAN_HIT) {
-      const reach = clamp((t - TRUMAN_AIM) / 0.16, 0, 1), y0 = gyTop + 28;
-      const a = 0.72 + 0.18 * Math.sin(t * 19);
+      const reach = clamp((t - TRUMAN_AIM) / TRUMAN_AIM_DRAW, 0, 1), y0 = gyTop + 28;
+      const a = 0.65 + 0.27 * reach;
       ctx.save(); ctx.strokeStyle = `rgba(255,70,90,${a})`; ctx.lineWidth = 3; ctx.setLineDash([12, 8]);
       ctx.beginPath(); ctx.moveTo(gx, y0); ctx.lineTo(gx, y0 + (player.y - y0) * reach); ctx.stroke(); ctx.setLineDash([]);
       if (reach === 1) { ctx.beginPath(); ctx.arc(player.x, player.y, 26, 0, TAU); ctx.stroke(); }
@@ -7427,7 +7461,6 @@ function makeShooter() {
     if (e.choiceFade > 0) glowDot(e.x, e.y, 74 - 48 * e.choiceFade, '255,255,255', Math.sin(Math.PI * e.choiceFade) * 0.9);
     drawEnemyBullets(eb); drawParts();
     drawPlane(player.x, player.y, 0, player.tilt, 1, player.prop, P.look);
-    if (t >= TRUMAN_STOP && t < TRUMAN_CLOSE_END) drawTrumanMoonCloseup(t, gx, gyTop);
     // its words, under its own name
     const say = (lines, from, to) => {
       if (t < from || t >= to) return;
