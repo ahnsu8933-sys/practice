@@ -7348,12 +7348,8 @@ function makeShooter() {
       killEnemy(e, true);
     }
   }
-  function advanceTrumanChoice() {
-    const t = trumanChoice.t;
-    if (t < TRUMAN_STOP) return;
-    const next = [TRUMAN_CLOSE_END, TRUMAN_GUARD, TRUMAN_SAY, TRUMAN_FADE, TRUMAN_END].find(b => b > t + 0.01);
-    if (next !== undefined) updateTrumanChoice(next - t);
-  }
+  // the 달무리 · 트루먼 scene plays through to the end without skipping: taps and keys are taken but move nothing
+  function advanceTrumanChoice() {}
   function drawTrumanAfterglow(t, x, y, close = 0) {
     const age = t - TRUMAN_STOP, after = t - TRUMAN_HIT;
     if (age < 0 || after > 0.92) return;
@@ -7434,7 +7430,6 @@ function makeShooter() {
     const gyTop = 118;
     if (!reduceMotion && t >= TRUMAN_STOP && t < TRUMAN_STOP + TRUMAN_APPROACH_START) {
       drawTrumanMoonCloseup(t, gx, gyTop);
-      label('화면 누르기 ▶', W - 22, H - 32, '#e7dff7', 'right');
       return;
     }
     if (t >= TRUMAN_CLOSE_END) drawTrumanAfterglow(t, gx, gyTop);
@@ -7488,7 +7483,6 @@ function makeShooter() {
     };
     say(['…싫어. 이건, 내가 고를래.'], TRUMAN_LINE, TRUMAN_HIT);
     say(ENDLESS_TALK.guardSay, TRUMAN_SAY, TRUMAN_FADE + 0.6);
-    if (t >= TRUMAN_STOP) label('화면 누르기 ▶', W - 22, H - 32, '#e7dff7', 'right');
   }
   function hitEnemy(e, dmg, flank) {
     if (e.dead || trumanChoice) return;
