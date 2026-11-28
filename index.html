@@ -7289,14 +7289,29 @@ function makeShooter() {
       for (const other of enemies) if (other !== e && !other.dead) spark(other.x, other.y, '218,218,246', 8, 55);
       enemies = [e]; eb = []; beams = []; timers = [];
       e.burst = 0;
-      tone(510, 0.4, 'sine', 0.025, 290);
+      tone(105, 0.78, 'triangle', 0.032, 270);
+    }
+    const flyby = TRUMAN_STOP + TRUMAN_DROP_END * 0.63;
+    if (!reduceMotion && before < flyby && c.t >= flyby && c.t < TRUMAN_STOP + TRUMAN_DROP_END) {
+      boom(0.48, 0.17, 4400);
+      tone(290, 0.36, 'triangle', 0.034, 88);
     }
     if (before < TRUMAN_CLOSE_END && c.t >= TRUMAN_CLOSE_END) {
       radioToast('관제탑', ENDLESS_TALK.guardWarn, 0, true);
-      tone(190, 0.67, 'triangle', 0.045, 550);
+      tone(145, 0.95, 'triangle', 0.044, 370);
+      tone(218, 0.73, 'sine', 0.024, 555);
     }
-    if (before < TRUMAN_AIM && c.t >= TRUMAN_AIM && c.t < TRUMAN_HIT) {
-      tone(880, 0.12, 'square', 0.03);
+    if (c.t >= TRUMAN_AIM && c.t < TRUMAN_HIT) {
+      const lock = TRUMAN_AIM + TRUMAN_AIM_DRAW;
+      if (before < lock && c.t >= lock) {
+        tone(1047, 0.20, 'triangle', 0.048, 1319);
+        tone(1568, 0.12, 'sine', 0.03);
+      } else if (c.t < lock) {
+        for (const [offset, pitch] of [[0, 440], [0.45, 540], [0.78, 650], [1.02, 780], [1.20, 920], [1.32, 1050]]) {
+          const pulse = TRUMAN_AIM + offset;
+          if (before < pulse && c.t >= pulse && c.t - pulse < 0.08) tone(pitch, 0.11, 'triangle', 0.036, pitch * 1.16);
+        }
+      }
     }
     // the player drifts to a steady place low on the screen; the afterglow stays above them
     const k = Math.min(1, dt * 4);
