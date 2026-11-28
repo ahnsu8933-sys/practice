@@ -4752,8 +4752,9 @@ function makeShooter() {
   }
   let trumanChoice = null;
   // last copy · 달무리's afterglow and the warning line · "…싫어" · it slides in front · the beam hits it · "…나도, 그거 할래" · it goes out
-  const TRUMAN_STOP = 1.5, TRUMAN_LINE = 1.6, TRUMAN_AIM = 1.78, TRUMAN_GUARD = 2.1;
-  const TRUMAN_HIT = 2.49, TRUMAN_SAY = 3.0, TRUMAN_FADE = 5.0, TRUMAN_END = 6.5;
+  const TRUMAN_STOP = 1.5, TRUMAN_CLOSE = 2.5, TRUMAN_CLOSE_END = TRUMAN_STOP + TRUMAN_CLOSE;
+  const TRUMAN_LINE = 1.6 + TRUMAN_CLOSE, TRUMAN_AIM = 1.78 + TRUMAN_CLOSE, TRUMAN_GUARD = 2.1 + TRUMAN_CLOSE;
+  const TRUMAN_HIT = 2.49 + TRUMAN_CLOSE, TRUMAN_SAY = 3.0 + TRUMAN_CLOSE, TRUMAN_FADE = 5.0 + TRUMAN_CLOSE, TRUMAN_END = 6.5 + TRUMAN_CLOSE;
   const TRUMAN_GUARD_CONTACT = 78;
   const turretsLeft = () => enemies.some(o => o.type === 'turret' && !o.dead);
   const later = (delay, fn) => timers.push({ t: delay, fn });
@@ -5138,7 +5139,8 @@ function makeShooter() {
       }
     }
     const heard = T.listen[stageNo];
-    if (heard && !Save.eSeen('truman') && !Save.eSeen('l_' + stageNo)) {
+    // once per stage, also on a save that met 트루먼 before these lines existed (so none is missed for good)
+    if (heard && !Save.eSeen('l_' + stageNo)) {
       Save.markESeen('l_' + stageNo);
       for (const [n, t] of heard) { radioToast(n, t, delay); delay += 4.4; }
     }
@@ -7287,10 +7289,12 @@ function makeShooter() {
       e.burst = 0;
       tone(510, 0.4, 'sine', 0.025, 290);
     }
-    if (before < TRUMAN_STOP) {
-      // the wreck's last shot: 달무리's afterglow lights up above and aims at the player
+    if (before < TRUMAN_STOP + 1.8 && c.t >= TRUMAN_STOP + 1.8 && c.t < TRUMAN_CLOSE_END) {
+      tone(190, 0.48, 'triangle', 0.045, 550);
+    }
+    if (before < TRUMAN_CLOSE_END && c.t >= TRUMAN_CLOSE_END) {
       radioToast('관제탑', ENDLESS_TALK.guardWarn, 0, true);
-      tone(880, 0.12, 'square', 0.03); later(0.18, () => tone(880, 0.12, 'square', 0.03));
+      tone(880, 0.12, 'square', 0.03);
     }
     // the player drifts to a steady place low on the screen; the afterglow stays above them
     const k = Math.min(1, dt * 4);
@@ -7329,38 +7333,55 @@ function makeShooter() {
   }
   function advanceTrumanChoice() {
     const t = trumanChoice.t;
-    if (t < TRUMAN_LINE) return;
-    const next = [TRUMAN_GUARD, TRUMAN_SAY, TRUMAN_FADE, TRUMAN_END].find(b => b > t + 0.01);
+    if (t < TRUMAN_STOP) return;
+    const next = [TRUMAN_CLOSE_END, TRUMAN_GUARD, TRUMAN_SAY, TRUMAN_FADE, TRUMAN_END].find(b => b > t + 0.01);
     if (next !== undefined) updateTrumanChoice(next - t);
   }
-  function drawTrumanAfterglow(t, x, y) {
+  function drawTrumanAfterglow(t, x, y, close = 0) {
     const age = t - TRUMAN_STOP, after = t - TRUMAN_HIT;
     if (age < 0 || after > 0.92) return;
-    const moon = clamp((age - 0.12) / 0.19, 0, 1) * (1 - clamp((after - 0.12) / 0.29, 0, 1));
+    const moon = clamp((age - 0.43) / 0.33, 0, 1) * (1 - clamp((after - 0.12) / 0.29, 0, 1));
     ctx.save();
     ctx.globalAlpha = 0.85 * moon;
     ctx.translate(x, y); ctx.scale(0.5, 0.5);
     if (moon > 0) drawEnemy({ type: 'halo', x: 0, y: 0, hp: 1, maxHp: 1, craft: true, separateHalo: true });
     ctx.restore();
     for (let i = 0; i < 3; i++) {
-      const delay = i * 0.045;
-      const light = clamp((age - delay) / 0.12, 0, 1) * (1 - clamp((after - 0.28 - delay * 3) / 0.32, 0, 1));
+      const delay = i * 0.10;
+      const light = clamp((age - delay) / 0.15, 0, 1) * (1 - clamp((after - 0.28 - delay) / 0.32, 0, 1));
       if (light <= 0) continue;
-      const arc = i * TAU / 3 + clamp(age, 0, 0.85) * (reduceMotion ? 0 : 1.1);
+      const arc = i * TAU / 3 + clamp(age, 0, TRUMAN_CLOSE) * (reduceMotion ? 0 : 0.55);
       ctx.save();
-      ctx.beginPath(); ctx.ellipse(x, y + 3, 59, 17, -0.23, arc, arc + 1.37);
+      ctx.beginPath(); ctx.ellipse(x, y + 3, 59 - 15 * close, 17 - 3 * close, -0.23, arc, arc + 1.37);
       ctx.strokeStyle = `rgba(76,153,255,${light * 0.26})`; ctx.lineWidth = 8; ctx.stroke();
       ctx.strokeStyle = `rgba(116,221,255,${light})`; ctx.lineWidth = 2.4; ctx.stroke();
       ctx.restore();
     }
-    const fog = (1 - clamp(age / 0.37, 0, 1)) * clamp(age / 0.07, 0, 1);
+    const fog = (1 - clamp(age / 0.8, 0, 1)) * clamp(age / 0.07, 0, 1);
     if (fog > 0) for (const sd of [-1, 1]) glowDot(x + sd * (26 + age * 64), y + sd * 13, 58, '96,75,151', fog * 0.61);
+    if (age >= 1.8 && t < TRUMAN_HIT) {
+      const energy = clamp((age - 1.8) / 0.34, 0, 1);
+      glowDot(x, y + 27, 12 + 6 * energy, '255,81,126', 0.82 * energy);
+    }
     if (t >= TRUMAN_AIM && t < TRUMAN_HIT) {
-      const aim = clamp((t - TRUMAN_AIM) / 0.22, 0, 1);
-      glowDot(x, y + 27, 15 + 8 * aim, '255,80,117', aim * 0.9);
       label('달무리 · 잔광', clamp(x, 95, W - 95), y - 61, '#c9b6ff', 'center');
       label(ENDLESS_TALK.guardGlow, clamp(x, 130, W - 130), y - 43, '#f4f0ff', 'center');
     }
+  }
+  function drawTrumanMoonCloseup(t, gx, gyTop) {
+    const age = t - TRUMAN_STOP;
+    const rise = clamp(age / 0.62, 0, 1);
+    const back = clamp((age - 1.8) / 0.7, 0, 1);
+    const pullback = back * back * (3 - 2 * back);
+    const framing = 1 - pullback;
+    const x = W / 2 + (gx - W / 2) * pullback;
+    const y = H * 0.37 + (gyTop - H * 0.37) * pullback;
+    const scale = 1 + (W * 0.66 / 60 - 1) * (0.84 + 0.16 * rise) * framing;
+    const shade = clamp(age / 0.18, 0, 1) * framing;
+    ctx.fillStyle = `rgba(10,13,33,${0.96 * shade})`; ctx.fillRect(0, 0, W, H);
+    ctx.save(); ctx.translate(x, y); ctx.scale(scale, scale);
+    drawTrumanAfterglow(t, 0, 0, framing);
+    ctx.restore();
   }
   function drawTrumanChoice() {
     const { e, t, gx, x, y } = trumanChoice;
@@ -7368,7 +7389,7 @@ function makeShooter() {
     const shade = clamp(t / 0.35, 0, 1) * (1 - clamp((t - TRUMAN_FADE) / 1.2, 0, 1));
     ctx.fillStyle = `rgba(14,12,38,${shade * 0.62})`; ctx.fillRect(0, 0, W, H);
     const gyTop = 118;
-    drawTrumanAfterglow(t, gx, gyTop);
+    if (t >= TRUMAN_CLOSE_END) drawTrumanAfterglow(t, gx, gyTop);
     if (t >= TRUMAN_AIM && t < TRUMAN_HIT) {
       const reach = clamp((t - TRUMAN_AIM) / 0.16, 0, 1), y0 = gyTop + 28;
       const a = 0.72 + 0.18 * Math.sin(t * 19);
@@ -7406,6 +7427,7 @@ function makeShooter() {
     if (e.choiceFade > 0) glowDot(e.x, e.y, 74 - 48 * e.choiceFade, '255,255,255', Math.sin(Math.PI * e.choiceFade) * 0.9);
     drawEnemyBullets(eb); drawParts();
     drawPlane(player.x, player.y, 0, player.tilt, 1, player.prop, P.look);
+    if (t >= TRUMAN_STOP && t < TRUMAN_CLOSE_END) drawTrumanMoonCloseup(t, gx, gyTop);
     // its words, under its own name
     const say = (lines, from, to) => {
       if (t < from || t >= to) return;
@@ -7418,7 +7440,7 @@ function makeShooter() {
     };
     say(['…싫어. 이건, 내가 고를래.'], TRUMAN_LINE, TRUMAN_HIT);
     say(ENDLESS_TALK.guardSay, TRUMAN_SAY, TRUMAN_FADE + 0.6);
-    if (t >= TRUMAN_LINE) label('화면 누르기 ▶', W - 22, H - 32, '#e7dff7', 'right');
+    if (t >= TRUMAN_STOP) label('화면 누르기 ▶', W - 22, H - 32, '#e7dff7', 'right');
   }
   function hitEnemy(e, dmg, flank) {
     if (e.dead || trumanChoice) return;
@@ -7958,10 +7980,11 @@ function makeShooter() {
       e.fire2 -= fr;
       if (e.fire2 <= 0) { shootAt(e.x, e.y + 20, 210, e.phase2 ? 7 : 5, 0.16, 5, 0); e.fire2 = e.phase2 ? 1.0 : 1.2; tone(200, 0.08, 'square', 0.02, 120); }
       // 홀씨 융단 폭격: a line of seeds swoops in across the screen and bursts the moment it lands
-      e.carpetT = (e.carpetT === undefined ? 2.6 : e.carpetT) - fr;
+      // (toned down: two seeds even below half, a slower fall to read, smaller and slower bursts, longer between volleys)
+      e.carpetT = (e.carpetT === undefined ? 3.4 : e.carpetT) - fr;
       if (e.carpetT <= 0 && !player.dead) {
-        const n = e.phase2 ? 3 : 2, band = clamp(player.y + rand(-140, 40), H * 0.35, H - 60), dir = Math.random() < 0.5 ? 1 : -1;
-        const fuse = 0.85, burstCount = e.phase2 ? 5 : 4, burstSpeed = e.phase2 ? 115 : 105;
+        const n = 2, band = clamp(player.y + rand(-140, 40), H * 0.35, H - 60), dir = Math.random() < 0.5 ? 1 : -1;
+        const fuse = 1.05, burstCount = e.phase2 ? 4 : 3, burstSpeed = e.phase2 ? 100 : 90;
         const spacing = n === 2 ? W * 0.48 : (W - 60) / (n - 1);
         for (let i = 0; i < n; i++) later(i * 0.07, () => {
           const tx = W / 2 + dir * (i - (n - 1) / 2) * spacing, ty = band + rand(-30, 30), x0 = tx + rand(-40, 40), y0 = -12;
@@ -7969,7 +7992,7 @@ function makeShooter() {
           if (i % 2 === 0) tone(1300 - i * 60, 0.05, 'triangle', 0.015, 600);
         });
         later(fuse, () => { boom(0.5, 0.16, 900); shake = Math.max(shake, 0.25); });
-        e.carpetT = e.phase2 ? 4.6 : 5.4;
+        e.carpetT = e.phase2 ? 5.6 : 6.6;
       }
       if (e.phase2) {
         e.windT -= fr;
@@ -10822,7 +10845,7 @@ function endlessGalleryList() {
       T.again[id][2],
     ], Save.eSeen(id), `STAGE ${debut}의 보스를 만나면 열려요.`)),
     radio('_listen', '공장의 목소리', [...T.listen[76], ...T.listen[79], ...T.listen[82]],
-      Save.eSeen('l_76') && Save.eSeen('l_79') && Save.eSeen('l_82'), '무한 모드 STAGE 76·79·82에서 트루먼을 만나기 전에 들을 수 있어요.'),
+      (Save.eSeen('l_76') && Save.eSeen('l_79') && Save.eSeen('l_82')) || Save.eSeen('truman') || Save.eUnlocked('e_truman'), '무한 모드 STAGE 76·79·82에서 들을 수 있어요.'),   // open too once 트루먼 was met: the lines came before it
     { kind: 'replay', id: 'truman', title: '트루먼의 선택', sky, look: { ...craft.look, preview: true }, who: '트루먼 · 달무리', tag: '장면 다시 보기',
       line: ENDLESS_TALK.guardSay[1], seen: finished, hint: '무한 모드 STAGE 84의 트루먼을 격파하면 열려요.' },
     radio('_tend', '작전 종료', [
