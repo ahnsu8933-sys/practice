@@ -463,7 +463,8 @@ canvas { display: block; width: 100%; height: 100%; touch-action: none; }
 .op-dir { margin-left: 6px; padding: 2px 9px; min-height: 30px; font: 13px var(--display); color: #ffc27a; background: rgba(255,154,74,0.12); border: 1px solid rgba(255,154,74,0.55); border-radius: 999px; cursor: pointer; vertical-align: middle; }
 .op-dir::after { content: ''; position: absolute; }
 #pauseInner { gap: 10px; }
-.ps-sum { margin: 0; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ps-sum { display: flex; align-items: center; justify-content: center; gap: 6px; margin: 0; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ps-emb { width: 20px; height: 20px; flex-shrink: 0; }
 .ps-list { display: flex; flex-direction: column; align-items: center; gap: 10px; width: 100%; }
 .ps-btn { display: flex; align-items: center; justify-content: center; gap: 8px; width: min(240px, 100%); min-height: 48px; padding: 0 16px; font-size: 18px; }
 #pauseScr.tight .ps-btn { min-height: 44px; }
@@ -883,7 +884,7 @@ h2 { font-size: clamp(32px, 7.5vmin, 50px); }
     <div class="overlay" id="pauseScr" hidden>
      <div class="menu-inner" id="pauseInner">
       <h2>일시정지</h2>
-      <p class="ps-sum" id="pauseSum"></p>
+      <p class="ps-sum"><canvas id="pauseEmbCv" class="ps-emb" width="48" height="48" hidden></canvas><span id="pauseSum"></span></p>
       <div class="small" id="pauseDaily" hidden></div>
       <div class="ps-list" id="pauseList">
         <button class="btn ps-btn" id="resumeBtn" type="button"><svg class="ps-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 5.5v13l10-6.5z" fill="currentColor" stroke="none"/></svg>계속</button>
@@ -2036,10 +2037,6 @@ function drawPartsPass(radios) {
       ctx.fillStyle = '#f4f0ff'; ctx.font = '14px "Gowun Dodum", sans-serif';
       ls.forEach((l, i) => ctx.fillText(l, bx + 14, by + 25 + i * 19));
       ctx.restore();
-    } else if (q.kind === 'emb') {
-      const img = emblemImage(q.id); if (!img) continue;
-      const age = q.max - q.life, a = Math.min(1, age / 0.15, q.life / 0.4), sc = q.still ? 1 : 0.6 + 0.4 * Math.min(1, age / 0.22) + 0.08 * Math.sin(Math.min(1, age / 0.5) * Math.PI);
-      ctx.save(); ctx.globalAlpha = Math.max(0, a); const sz = q.size * sc; ctx.drawImage(img, q.x - sz / 2, q.y - sz / 2, sz, sz); ctx.restore();
     } else if (q.kind === 'text') {
       ctx.fillStyle = `rgba(${q.color},${a})`;
       ctx.font = '15px "Black Han Sans", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -4885,7 +4882,7 @@ function makeShooter() {
   const turretsLeft = () => enemies.some(o => o.type === 'turret' && !o.dead);
   const later = (delay, fn) => timers.push({ t: delay, fn });
   let partLead = 0;   // seconds the next stage banner waits for a part banner
-  let runEmb = null;  // the emblem worn on the player's plane this run
+  let runEmb = null;  // the emblem worn this run (shown in the status block)
   // a stretch's 작전 지령서, the first time only; never in 3분 출격, 오늘의 출격 or a gallery replay
   const orderDue = n => !camp.attack && !gallery && !camp.replay && !Save.eSeen('_ord' + n);
   const withOrder = (n, go) => { if (orderDue(n)) App.openDirective(n, go); else go(); };
@@ -5804,23 +5801,6 @@ function makeShooter() {
   }
 
   /* ---- bombs: one per plane ---- */
-  // the worn emblem's touch on a bomb or the ultimate: 새벽 날개 feathers, 구름 방패 rings, 금빛 혜성 a golden streak
-  function emblemFx(x, y, big) {
-    if (!runEmb) return;
-    const few = LITE || calmOn(), em = EMBLEMS.find(e => e.id === runEmb);
-    parts.push({ kind: 'emb', id: runEmb, x, y, life: big ? 1.6 : 1.1, max: big ? 1.6 : 1.1, size: big ? 44 : 36, still: reduceMotion });
-    if (reduceMotion) return;
-    const rgb = { wing: '255,217,102', shield: '159,208,255', comet: '255,170,90' }[runEmb] || '255,217,102';
-    if (runEmb === 'wing') {
-      for (let i = 0; i < (few ? 8 : 18); i++) { const sd = i % 2 ? 1 : -1, a = -Math.PI / 2 + sd * rand(0.4, 1.3), v = rand(90, 220); parts.push({ kind: 'spark', x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: rand(0.6, 1.1), max: 1.1, size: rand(3, 6), color: rgb }); }
-    } else if (runEmb === 'shield') {
-      for (let k = 0; k < (few ? 1 : 2); k++) parts.push({ kind: 'ring', x, y, life: 0.6 + k * 0.25, max: 0.6 + k * 0.25, size: (big ? 120 : 90) + k * 50, color: rgb });
-    } else {
-      const n = few ? 6 : 14;
-      for (let i = 0; i < n; i++) parts.push({ kind: 'spark', x: x - 120 + i * 18, y: y + 90 - i * 13, vx: 60, vy: -40, life: 0.5 + i * 0.03, max: 0.9, size: 4 + (i % 3), color: rgb });
-    }
-    void em;
-  }
   function bombTitle(text, rgb) {
     parts.push({ kind: 'bigtext', x: W / 2, y: H * 0.46, vx: 0, vy: -20, life: 1.2, max: 1.2, text, color: rgb });
   }
@@ -6003,7 +5983,6 @@ function makeShooter() {
     const bk = P.bomb === 'mimic' ? PLANES[mimicI].bomb : P.bomb;   // 기억 복제: the bomb of the pilot being copied
     (BOMBS[bk] || fireBomb)();
     if (BOMB_EXTRA[bk]) BOMB_EXTRA[bk]();
-    emblemFx(player.x, player.y - 30, false);
     later(0.25, () => { eb = []; });
     later(0.6, () => { eb = []; });
   }
@@ -6069,7 +6048,6 @@ function makeShooter() {
     player.inv = Math.max(player.inv, 4);
     flashColor = '255,235,170'; flashT = 0.3;
     parts.push({ kind: 'bigtext', x: W / 2, y: H * 0.3, vx: 0, vy: -12, life: 1.6, max: 1.6, text: '필살기', color: '255,217,102' });
-    emblemFx(W / 2 - 92, H * 0.3, true);   // the worn emblem beside the word
     parts.push({ kind: 'bigtext', x: W / 2, y: H * 0.3 + 48, vx: 0, vy: -12, life: 1.6, max: 1.6, text: ULT_NAME[kind], color: '255,245,220' });
     fanfare();
   }
@@ -9054,7 +9032,6 @@ function makeShooter() {
         const tilt = truman ? player.tilt * 0.55 : player.tilt;
         const look = truman ? { ...P.look, flightCurrent: hexRgb(PLANES[mimicI].look.accent) } : P.look;
         drawPlane(player.x, player.y, heading, tilt, blink ? 0.35 : 1, player.prop, look);
-        if (runEmb) drawEmblemDecal(player.x, player.y, look, runEmb, blink ? 0.35 : 1);
         if (truman && camp.act === 4) drawTrumanSatellites();
         const mini = (type, x, y, sc) => { ctx.save(); ctx.translate(x, y); ctx.scale(sc, sc); drawEnemy({ type, x: 0, y: 0, t: 0, flash: 0, hp: 1, maxHp: 1, k: 0, craft: true, rot: Math.PI }); ctx.restore(); };
         if (P.weapon === 'net') for (let i = 0; i < 2; i++) { const [bx, by] = babyPos(i); mini('spider', bx, by, 0.12); }
@@ -9111,7 +9088,14 @@ function makeShooter() {
           ctx.restore();
         }
       } else label('STAGE ' + stageNo + ' · ' + D.name, 194, 15, '#ffb36b', 'right', 130);
-      bigText(fmt(score), 20, 34, 24);
+      // the worn emblem (출격 일지 → 보상) sits right of the score, under the STAGE line; a long score shrinks to leave it room
+      {
+        const txt = fmt(score), ES = 24, room = runEmb ? 192 - 8 - ES - 6 - 20 : 172;
+        ctx.font = '24px "Black Han Sans", sans-serif';
+        const w = ctx.measureText(txt).width, fsz = w > room ? Math.max(15, Math.floor(24 * room / w)) : 24;
+        bigText(txt, 20, 34 + (24 - fsz) / 2, fsz);
+        if (runEmb) drawHudEmblem(192 - 8 - ES, 33, ES);
+      }
       if (ext) label('스치기 ' + grazes + (camp.daily && camp.daily.eliteT > 0 && camp.daily.eliteLeft > 0 ? ' · 엘리트 ' + camp.daily.eliteLeft + '기 · ' + Math.ceil(camp.daily.eliteT) + '초' : camp.daily && camp.daily.final ? ' · 최종 국면 ×1.5' : '') + (camp.act === 4 ? ' · 점수 ×' + scoreMul().toFixed(1) + ' · 규칙 ' + (camp.rules || []).length + (lateK() ? ' · 압박 +' + Math.round(lateK() * 100) + '%' : '') : ''), 20, 62, '#c9ecff', 'left', 174);
       // status block beside the score (top), so the lower field where the plane flies stays clear
       // row 1: hull + bombs · row 2: power + item timer + formation · row 3: weapon line
@@ -9192,6 +9176,7 @@ function makeShooter() {
     continueInfo: () => ({ score, stage: stageNo, used: continues }),
     // a run loaded from a manual slot (camp.loaded) still counts for scores, never for 노컨티뉴
     saveKind: () => (camp.attack || camp.daily || gallery || camp.replay ? null : camp.endless ? 'endless' : 'story'),
+    emblem: () => runEmb,
     pauseInfo: () => ({ stage: stageNo, who: camp.act === 2 || camp.act === 4 || camp.daily ? P.name : P.pilot ? P.pilot.name : P.name, score, left: camp.attack ? Math.max(0, Math.ceil(attackT)) : null }),
     recordInfo: () => ({ stage: stageNo, loaded: !!camp.loaded, gallery: !!gallery || !!camp.replay, plane: camp.orig, diff: DIFFS.indexOf(D), nc: continues === 0 && !camp.loaded, endless: !!camp.endless, attack: !!camp.attack, daily: camp.daily ? camp.daily.date : null, planeId: camp.startPlane || P.id }),
     endings: ENDINGS,
@@ -9872,13 +9857,11 @@ function emblemImage(id) {
   try { img = document.createElement('canvas'); img.width = img.height = 64; drawEmblem(img, id); } catch (e) { img = null; }
   return (EMB_IMG[id] = img);
 }
-// the worn emblem as a decal: on the fuselage of a pilot plane, at the tail of a big craft (size in game units)
-function drawEmblemDecal(x, y, look, id, alpha = 1, size = 15) {
-  const img = id && emblemImage(id); if (!img || !ctx.drawImage) return;
-  const big = look && look.kind === 'craft', dx = big ? 0 : 0, dy = big ? 30 * (look.scale || 1) : { swallow: 14, ox: 16, owl: 12 }[look && look.kind] || 13;
-  ctx.save(); ctx.globalAlpha *= alpha;
-  ctx.drawImage(img, x + dx - size / 2, y + dy - size / 2, size, size);
-  ctx.restore();
+// the worn emblem in the status block, from its cached picture
+const curEmblemId = () => (App.game && App.game.emblem ? App.game.emblem() : null);
+function drawHudEmblem(x, y, size) {
+  const id = curEmblemId(), img = id && emblemImage(id);
+  if (img && ctx.drawImage) ctx.drawImage(img, x, y, size, size);
 }
 // "다음 엠블럼 '구름 방패'까지 완벽한 날 3일 (12 / 15)", or all collected
 function nextEmblemLine(c = rewardCounts()) {
@@ -10682,6 +10665,7 @@ const pauseSv = { open: false, arm: -1, msgT: 0 };
 // "STAGE 3 · 강마루 · 12,400점" (3분 출격: "남은 2:14 · …"); a recovered craft or an endless plane shows its own name
 function renderPauseSum() {
   const g = App.game, p = g && g.pauseInfo ? g.pauseInfo() : null;
+  { const id = curEmblemId(), cv = $('pauseEmbCv'); cv.hidden = !id; if (id) try { drawEmblem(cv, id); } catch (e) {} }
   $('pauseSum').textContent = !p ? '' : (p.left !== null ? '남은 ' + Math.floor(p.left / 60) + ':' + String(p.left % 60).padStart(2, '0') : 'STAGE ' + p.stage) + ' · ' + p.who + ' · ' + fmt(p.score) + '점';
 }
 // short screens: the buttons go down to 44 px, then the whole screen shrinks to fit
@@ -11060,7 +11044,6 @@ function drawPreview(canvas, plane) {
   drawPilot(plane.pilot.id, 34, 34, 30, plane.look.accent);
   ctx.save(); ctx.translate(98, 32); ctx.scale(0.62, 0.62);
   drawPlane(0, 0, 0, 0, 1, 0.6, withLivery(plane).look);
-  { const em = curEmblem(); if (em) drawEmblemDecal(0, 0, plane.look, em.id, 1, 17); }
   ctx.restore();
   ctx = saved;
 }
@@ -11116,9 +11099,6 @@ function renderHangar() {
     btn.addEventListener('click', () => App.selHangar(i));
     list.append(btn);
     if (c.sealed) drawSealedOrder(cvs); else drawCraftPreview(cvs, c);
-    if (!locked && !c.sealed && curEmblem()) {   // the worn emblem on every plane you can fly
-      const sv = ctx; try { ctx = cvs.getContext('2d'); ctx.setTransform(cvs.width / 132, 0, 0, cvs.height / 68, 0, 0); const lk = c.look || {}; drawEmblemDecal(66, 34, Object.assign({}, lk, { scale: (lk.kind === 'craft' ? 0.8 : 1) }), curEmblem().id, 1, lk.kind === 'craft' ? 14 : 12); } catch (e) {} ctx = sv;
-    }
   });
   const c = h.choices[h.sel];
   info.textContent = '';
@@ -11361,7 +11341,6 @@ function renderSetup() {
       seg.append(b);
     });
   }
-  { const ek = curEmblem() ? curEmblem().id : ''; if (renderSetup.emb !== undefined && renderSetup.emb !== ek) [...list.children].forEach((b, i) => { const cv = b.children && b.children[0]; if (cv && cv.getContext) drawPreview(cv, PLANES[i]); }); renderSetup.emb = ek; }
   [...list.children].forEach((b, i) => {
     b.setAttribute('aria-pressed', String(i === App.setup.plane));
     const seen = Save.seenEnding(PLANES[i].pilot.id);
