@@ -3340,6 +3340,25 @@ function drawShadowed(list, echo = false) {
   }
   main.drawImage(shadeCv, 0, 0); main.restore();
 }
+// 보스 트루먼's attack pose: it draws in just before a shot (spread to -0.3, body back), snaps open in 0.06 s
+// with a 4px kick up, then eases back to rest over 0.4 s (held open through 나래's burst). 0 when not fighting.
+function trumanPose(e) {
+  const out = { spread: 0, ready: 0, recoil: 0 };
+  if (!(e.isBoss && e.arrived && e.choicePose === undefined)) return out;
+  const since = time - (e.spreadAt ?? -Infinity), from = e.spreadFrom ?? 0;
+  if (since >= 0 && since < 0.06) out.spread = from + (1 - from) * since / 0.06;
+  else if (e.burst > 0) out.spread = 1;
+  else if (since >= 0.06 && since < 0.46) out.spread = (1 - (since - 0.06) / 0.4) ** 2;
+  if (!reduceMotion) {
+    if (e.readyIn !== undefined && time - (e.readyStamp ?? -9) < 0.1 && e.readyIn < 0.2 && !(e.burst > 0)) {
+      out.ready = 1 - clamp(e.readyIn / 0.2, 0, 1);
+      out.spread = out.spread * (1 - out.ready) - 0.3 * out.ready;
+    }
+    if (since >= 0) out.recoil = since < 0.06 ? 4 * since / 0.06 : 4 * Math.max(0, 1 - (since - 0.06) / 0.2);
+  }
+  return out;
+}
+const mixRgb = (a, b, k) => { const p = a.split(','), q = b.split(','); return p.map((v, j) => Math.round(+v + (q[j] - v) * k)).join(','); };
 function drawEnemy(e) {
   ctx.save();
   if (e.shadow && !inShade) shadowGlow(e);
@@ -3749,8 +3768,7 @@ function drawEnemy(e) {
     const pose = e.choicePose ?? time, opacity = ctx.globalAlpha;
     const shotAge = pose - (e.firePoseAt ?? -Infinity);
     const fighting = e.isBoss && e.arrived && e.choicePose === undefined;
-    const windup = e.mimic === undefined ? 0 : 1 - clamp(e.shotT / 0.14, 0, 1);
-    const spread = fighting ? (e.firePoseAt === undefined ? windup : 1) : 0;
+    const tp = trumanPose(e), spread = tp.spread;   // 0 at rest; -0.3 drawn in; 1 fully open
     const charged = fighting && e.firePoseAt !== undefined;
     const surge = charged && !reduceMotion ? 1 - clamp(shotAge / 0.42, 0, 1) : 0;
     const guard = e.guardPose || 0;
@@ -3776,21 +3794,39 @@ function drawEnemy(e) {
       ctx.strokeStyle = `rgba(255,255,248,${0.90 * fade})`; ctx.lineWidth = 1.7; ctx.stroke();
       ctx.restore();
     };
-    ctx.save(); ctx.translate(0, bob);
+    const still = !fighting || reduceMotion;
+    const switchAge = fighting ? time - (e.mimicAt ?? -9) : 9;
+    const shiver = !still && switchAge < 0.3 ? Math.sin(time * 95) * 2 * (1 - switchAge / 0.3) : 0;
+    const kick = still ? 0 : 3 * clamp(1 - (time - (e.kickAt ?? -9)) / 0.15, 0, 1);
+    const fwd = fighting ? e.fwd || 0 : 0, hunch = 2.5 * fwd;
+    const sink = fighting && e.landAt !== undefined ? 6 * Math.sin(Math.PI * clamp((time - e.landAt) / 0.45, 0, 1)) : 0;
+    const lean = still ? 0 : e.lean || 0, lag = still ? 0 : (e.leanLag || 0) - lean;
+    // a new copy: the chest light turns first (0.15 s), then the new wing lights root to tip and the old one dims (0.3 s)
+    const coreK = reduceMotion ? 1 : clamp(switchAge / 0.15, 0, 1), wingK = reduceMotion ? 1 : clamp((switchAge - 0.15) / 0.3, 0, 1);
+    const prevM = e.mimicPrev !== e.mimic ? e.mimicPrev : undefined;
+    ctx.save(); ctx.translate(shiver, bob - 2.5 * tp.ready - tp.recoil + 6 * fwd + sink - kick);
+    if (lean) ctx.rotate(lean);
     drawTrumanCoil(false, currentColor, pose, surge);
     // wings: four thin blades from the back, one per pilot colour
     for (let i = 0; i < 4; i++) {
       const sd = i < 2 ? -1 : 1, up = i % 2 === 0, len = up ? 104 : 80, a0 = sd > 0 ? (up ? -0.55 : -0.05) : Math.PI - (up ? -0.55 : -0.05);
       const sw = Math.sin(pose * 1.8 + (up ? 0 : 0.7)) * 0.17 + Math.sin(pose * 3.1 + i) * 0.03, ox = sd * 22, oy = -40;
-      const wingAngle = a0 + sd * (sw + 0.40 * Math.max(spread, guard));
+      const wingAngle = a0 + sd * (sw + 0.40 * (guard > 0 ? Math.max(spread, guard) : spread)) - lag;
       const tx = ox + Math.cos(wingAngle) * len, ty = oy + Math.sin(wingAngle) * len;
-      const gw = ctx.createLinearGradient(ox, oy, tx, ty);
-      gw.addColorStop(0, W2); gw.addColorStop(1, col(acc[i]));
+      let gw;
+      if (LITE) gw = col(acc[i]);
+      else { gw = ctx.createLinearGradient(ox, oy, tx, ty); gw.addColorStop(0, W2); gw.addColorStop(1, col(acc[i])); }
       const wingAlpha = 1 - clamp((e.choiceFade || 0) * 5 - i, 0, 1);
       ctx.globalAlpha = opacity * wingAlpha;
-      if (e.mimic === i) glowDot(tx, ty, 26, hexRgb(acc[i]), 0.55 + 0.35 * blink);
-      ctx.globalAlpha *= e.mimic === undefined || e.mimic === i ? 0.95 : 0.55; ctx.fillStyle = gw;
+      const lit = e.mimic === i ? wingK : prevM === i ? 1 - wingK : 0;   // how lit this wing's tip is
+      if (lit > 0) glowDot(tx, ty, 26, hexRgb(acc[i]), (0.55 + 0.35 * blink) * lit);
+      const sweeping = e.mimic === i && wingK < 1;
+      ctx.globalAlpha *= e.mimic === undefined ? 0.95 : sweeping ? 0.55 : 0.55 + 0.40 * lit; ctx.fillStyle = gw;
       ctx.beginPath(); ctx.moveTo(ox, oy - 5); ctx.lineTo(tx, ty); ctx.lineTo(ox + sd * 8, oy + 9); ctx.closePath(); ctx.fill();
+      if (sweeping && wingK > 0) {   // the new colour runs from the root out to the tip
+        ctx.globalAlpha = opacity * wingAlpha * 0.89;
+        ctx.beginPath(); ctx.moveTo(ox, oy - 5); ctx.lineTo(ox + (tx - ox) * wingK, oy + (ty - oy) * wingK); ctx.lineTo(ox + sd * 8, oy + 9); ctx.closePath(); ctx.fill();
+      }
       ctx.globalAlpha = opacity;
       current(ox, oy, tx, ty, up ? 0.10 : 0.12);
     }
@@ -3802,7 +3838,7 @@ function drawEnemy(e) {
       ctx.rotate(Math.sin(pose * 1.3 + sd * 1.2) * 0.07 - sd * 0.24 * spread
         + slideSide * guard * (leading ? -0.25 : 0.55));
       ctx.translate(-sd * 14, -22);
-      const fl = 14 + Math.random() * 8, g = ctx.createLinearGradient(0, 92, 0, 92 + fl);
+      const fl = 18 + 2.5 * Math.sin(pose * 7.3 + sd * 1.7) + 1.5 * Math.sin(pose * 12.1 + sd * 0.6) + (fighting ? 5 * (e.dashK || 0) : 0), g = ctx.createLinearGradient(0, 92, 0, 92 + fl);
       g.addColorStop(0, 'rgba(230,220,255,0.95)'); g.addColorStop(1, 'rgba(150,110,255,0)');
       ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(sd * 15 - 7, 92); ctx.lineTo(sd * 15, 92 + fl); ctx.lineTo(sd * 15 + 7, 92); ctx.closePath(); ctx.fill();
       poly([sd * 5, 22, sd * 22, 22, sd * 24, 46, sd * 6, 46], W2);
@@ -3821,19 +3857,19 @@ function drawEnemy(e) {
     const drawArms = () => { for (const sd of [-1, 1]) {
       ctx.save(); ctx.translate(sd * 46, -32 - 10 * spread);
       const idleArm = sd * (Math.sin(pose * 1.5 + sd * 1.3) * 0.13 + 0.03 - 0.92 * spread);
-      ctx.rotate(idleArm * (1 - guard) + sd * 2.36 * guard);
+      ctx.rotate(idleArm * (1 - guard) + sd * 2.36 * guard - lag * 0.6);
       ctx.translate(-sd * 46, 32);
       poly([sd * 40, -34, sd * 52, -30, sd * 50, -6, sd * 40, -8], W2);
       ctx.fillStyle = DK; ctx.beginPath(); ctx.arc(sd * 46, -5, 6, 0, TAU); ctx.fill();
       current(sd * 46, -31, sd * 46, -5, 0.09);
       // A shorter forearm and larger fist make the bend read toward the camera.
-      const forearmDepth = 1 - 0.42 * spread;
+      const forearmDepth = 1 - 0.42 * Math.max(0, spread);
       ctx.save(); ctx.translate(0, -5); ctx.scale(1, forearmDepth); ctx.translate(0, 5);
       poly([sd * 38, -2, sd * 56, 0, sd * 54, 26, sd * 40, 26], W1);
       ctx.fillStyle = TR; ctx.fillRect(sd > 0 ? 40 : -54, 8, 14, 3);
       current(sd * 46, -5, sd * 46, 26, 0.13);
       ctx.restore();
-      const fistSize = 1 + 0.22 * spread;
+      const fistSize = 1 + 0.22 * Math.max(0, spread);
       ctx.translate(sd * 46, -5 + 31 * forearmDepth);
       ctx.scale(fistSize, fistSize); ctx.translate(-sd * 46, -26);
       ctx.fillStyle = W3; rr(sd > 0 ? 39 : -55, 26, 16, 14, 4); ctx.fill();   // fist
@@ -3850,11 +3886,12 @@ function drawEnemy(e) {
     ctx.beginPath(); ctx.moveTo(-30, -16); ctx.lineTo(-18, 6); ctx.moveTo(30, -16); ctx.lineTo(18, 6); ctx.stroke();
     ctx.fillStyle = DK; ctx.beginPath(); for (let k = 0; k < 6; k++) { const q = k / 6 * TAU + Math.PI / 6; ctx.lineTo(Math.cos(q) * 9, -10 + Math.sin(q) * 9); } ctx.closePath(); ctx.fill();
     const breath = (Math.sin(pose * 2.2) + 1) / 2;
-    glowDot(0, -10, (e.mimic !== undefined ? 18 : 12) + breath * 5, e.mimic !== undefined ? hexRgb(acc[e.mimic]) : '190,120,255', 0.5 + 0.3 * breath + 0.2 * blink);
+    const coreRgb = e.mimic === undefined ? '190,120,255' : coreK < 1 ? mixRgb(prevM !== undefined ? hexRgb(acc[prevM]) : '190,120,255', hexRgb(acc[e.mimic]), coreK) : hexRgb(acc[e.mimic]);
+    glowDot(0, -10, (e.mimic !== undefined ? 18 : 12) + breath * 5, coreRgb, 0.5 + 0.3 * breath + 0.2 * blink);
     ctx.fillStyle = '#f3ecff'; ctx.beginPath(); ctx.arc(0, -10, 3.5, 0, TAU); ctx.fill();
     // shoulder armour: big angled blocks with three vents
     for (const sd of [-1, 1]) {
-      ctx.save(); ctx.translate(0, Math.sin(pose * 1.5 + sd * 1.3) * 1.6);
+      ctx.save(); ctx.translate(0, Math.sin(pose * 1.5 + sd * 1.3) * 1.6 + hunch);
       poly([sd * 28, -54, sd * 58, -50, sd * 62, -30, sd * 36, -28], e.craft ? W2 : W1);
       poly([sd * 28, -54, sd * 58, -50, sd * 57, -44, sd * 30, -47], e.craft ? W1 : W2);
       ctx.fillStyle = DK; for (let k = 0; k < 3; k++) ctx.fillRect(sd > 0 ? 40 + k * 6 : -44 - k * 6, -42, 3, 10);
@@ -3862,8 +3899,8 @@ function drawEnemy(e) {
       ctx.restore();
     }
     // head: helmet with a single crest blade and two short side antennae; the face is a blank mirror
-    ctx.fillStyle = DK; ctx.fillRect(-6, -58, 12, 8);
-    ctx.save(); ctx.translate(0, -56); ctx.rotate(Math.sin(pose * 0.9) * 0.08); ctx.translate(0, 56);
+    ctx.fillStyle = DK; ctx.fillRect(-6, -58 + hunch, 12, 8);
+    ctx.save(); ctx.translate(0, -56 + hunch); ctx.rotate(Math.sin(pose * 0.9) * 0.08); ctx.translate(0, 56);
     poly([-14, -84, 14, -84, 16, -64, 10, -56, -10, -56, -16, -64], W1);
     poly([-3, -84, 3, -84, 2, -102, -2, -102], TR);                          // crest blade
     for (const sd of [-1, 1]) { const q = Math.sin(pose * 4 + sd) * 2; poly([sd * 14, -78, sd * 16, -78, sd * 24 + q, -94, sd * 21 + q, -95], W3); }
@@ -7382,7 +7419,8 @@ function makeShooter() {
   function startTrumanChoice(e) {
     const pilot = currentPilotIndex();
     e.hp = Math.max(1, e.hp);
-    e.flash = 0; e.mimic = pilot; e.burst = 0;
+    e.flash = 0; if (e.mimic !== pilot) { e.mimicPrev = e.mimic; e.mimicAt = time; } e.mimic = pilot; e.burst = 0;
+    e.lean = e.leanV = e.leanLag = 0; e.dashK = 0; e.landAt = undefined;
     trumanChoice = { e, pilot, t: 0, shotT: 0, x: e.x, y: e.y, gx: clamp(player.x, 74, W - 74) };
     parts = parts.filter(q => q.kind !== 'radio');   // its copied lines still on air or waiting are cut: this moment is its own
     e.missT = e.stopT = e.rageT = 0; e.hesTint = null; e.hes = 3;
@@ -7399,6 +7437,8 @@ function makeShooter() {
       if (c.shotT <= 0) {
         fireTrumanAs(e, c.pilot, false);
         c.shotT = [0.56, 0.43, 0.59, 0.39][c.pilot];
+      }
+      { e.readyIn = c.shotT; e.readyStamp = time;
         tone(220 + c.pilot * 60, 0.08, 'square', 0.02, 130);
       }
       if (e.burst > 0) {
@@ -7406,7 +7446,7 @@ function makeShooter() {
         if (e.burstT <= 0) {
           shootAt(e.x, e.y + 20, 300, 1, 0, 4, 0);
           eb[eb.length - 1].tint = hexRgb(PLANES[0].look.accent);
-          e.burst--; e.burstT = 0.055;
+          e.burst--; e.burstT = 0.055; e.spreadFrom = 1; e.spreadAt = time;
         }
       }
       for (const b of eb) moveEnemyBullet(b, dt);
@@ -7635,6 +7675,7 @@ function makeShooter() {
     if (e.type === 'seed') dmg /= 1 + 0.15 * (e.tough || 0);
     if (e.type === 'halo' && !haloPass && !haloOpen(e, player.x, player.y)) dmg *= 0.3;   // lasers, bombs and the like: weak through the ring
     e.hp -= dmg; e.flash = 0.07;
+    if (e.type === 'truman' && e.isBoss) e.kickAt = time;
     if (trumanChoiceDue(e) && e.hp <= e.maxHp * 0.15) {
       if (player.dead) { e.hp = Math.max(e.hp, e.maxHp * 0.15 + 0.01); return; }   // shots and satellites still flying cannot finish it while the player is down
       startTrumanChoice(e); return;
@@ -7854,6 +7895,7 @@ function makeShooter() {
     }
   }
   function fireTrumanAs(e, k, light) {
+    e.spreadFrom = trumanPose(e).spread; e.spreadAt = time;   // the pose snaps open from wherever it was
     e.firePoseAt = time;
     const tint = hexRgb(PLANES[k].look.accent);
     if (k === 0) {
@@ -7878,6 +7920,52 @@ function makeShooter() {
     }
   }
 
+  // 보스 트루먼's gait per copied pilot: hold (s), dash (s), distance (px), overshoot (px), lean scale, landing sink (px)
+  const TRUMAN_GAIT = [
+    { hold: 0.35, dash: 0.30, d: [50, 80], os: 4, lean: 1.2 },               // 나래: light and quick, short and often
+    { hold: 0.60, dash: 0.60, d: [110, 150], os: 8, lean: 1 },               // 마루: hunched forward, long dashes
+    { hold: 0.90, dash: 0.75, d: [50, 80], os: 0, lean: 0.6, sink: 6 },      // 바위: slow and heavy, settles down
+    { hold: 1.40, dash: 1.00, d: [20, 40], os: 0, lean: 0.3 },               // 새벽: barely moves, floats quietly
+  ];
+  // It moves a base point (e.bx, e.by) and sets e.x / e.y from it every frame, so the 연합 보스 squeeze never piles up.
+  // Stays within W/2 ± 100 and 155 ± 12 (overshoot and breathing included). Still while it hesitates (stopT) and rages (rageT).
+  function trumanMove(e, dt) {
+    const g = TRUMAN_GAIT[e.mimic ?? 0], dm = e.freeze > 0 ? 0 : dt, ease = k => k * k * (3 - 2 * k);
+    if (e.bx === undefined) Object.assign(e, { bx: W / 2, by: 155, mv: 'hold', mvT: 0.6, brPh: 0, brA: 6, lean: 0, leanV: 0, leanLag: 0, fwd: 0, dashK: 0 });
+    const still = e.stopT > 0 || e.rageT > 0, px = e.bx;
+    if (still) { e.mv = 'hold'; e.mvT = g.hold * (e.phase2 ? 0.8 : 1); }
+    else if (e.mv === 'hold') {
+      e.mvT -= dm;
+      if (e.mvT <= 0) {
+        const os = reduceMotion ? 0 : g.os, lo = W / 2 - 100 + os, hi = W / 2 + 100 - os;
+        let dir = Math.random() < 0.5 ? -1 : 1, d = rand(g.d[0], g.d[1]);
+        if ((dir < 0 ? e.bx - lo : hi - e.bx) < d) dir = -dir;      // not enough room that way: the other way
+        d = Math.max(0, Math.min(d, dir < 0 ? e.bx - lo : hi - e.bx));
+        Object.assign(e, { mv: 'dash', mvU: 0, mvFrom: [e.bx, e.by], mvTo: [e.bx + dir * d, rand(149, 161)], mvOs: os * dir, mvDur: g.dash * (reduceMotion ? 1.4 : 1) });
+      }
+    }
+    if (e.mv === 'dash' && !still) {
+      const [fx, fy] = e.mvFrom, [tx, ty] = e.mvTo, back = e.mvOs ? 0.22 : 0;
+      e.mvU += dm;
+      if (e.mvU < e.mvDur) { const k = ease(e.mvU / e.mvDur); e.bx = fx + (tx + e.mvOs - fx) * k; e.by = fy + (ty - fy) * k; }
+      else if (e.mvU < e.mvDur + back) { const k = ease((e.mvU - e.mvDur) / back); e.bx = tx + e.mvOs * (1 - k); e.by = ty; }
+      else { e.bx = tx; e.by = ty; e.mv = 'hold'; e.mvT = g.hold * (e.phase2 ? 0.8 : 1); if (g.sink) e.landAt = time; }
+    }
+    // breathing: about ±6px (바위 slower and smaller)
+    const heavy = e.mimic === 2;
+    e.brPh += dm * (heavy ? 0.7 : 1.1); e.brA += ((heavy ? 4 : 6) - e.brA) * Math.min(1, dt * 2);
+    e.x = e.bx; e.y = e.by + Math.sin(e.brPh) * e.brA;
+    // lean into the way it moves, as a damped spring (it tips back a little when it stops); wings and arms trail behind
+    if (still || reduceMotion) { e.lean = e.leanV = e.leanLag = 0; }
+    else if (dt > 0) {
+      const vx = (e.bx - px) / dt, want = clamp(vx / 220, -1, 1) * 0.17 * g.lean;
+      e.leanV += ((want - e.lean) * 90 - e.leanV * 6.6) * dt;
+      e.lean = clamp(e.lean + e.leanV * dt, -0.24, 0.24);
+      e.leanLag += (e.lean - e.leanLag) * Math.min(1, dt * 7);
+    }
+    e.fwd += ((e.mimic === 1 ? 1 : 0) - e.fwd) * Math.min(1, dt * 5);          // 마루's forward hunch
+    e.dashK += ((e.mv === 'dash' && !still ? 1 : 0) - e.dashK) * Math.min(1, dt * 8);
+  }
   function updateBoss(e, dt) {
     const f = e.hp / e.maxHp;
     if (e.type === 'turret') {
@@ -8076,7 +8164,6 @@ function makeShooter() {
     } else if (e.type === 'truman') {
       // 트루먼: copies the four pilots' weapons in turn as enemy fire (needles, a spread, heavy shells, homing missiles),
       // in the colour of the pilot it copies, saying that pilot's line half learned; below half it mixes them
-      e.x = W / 2 + Math.sin(mt * 0.45) * 100; e.y = 155 + Math.sin(mt * 1.1) * 12;
       // the first 트루먼 hesitates three times, in order, between the wreck's voice and the people's
       // (one at a time; held back while the player is down; the 15% moment skips what is left)
       if (camp.replay && !e.replayCut && !e.dead) { e.replayCut = true; e.hp = Math.min(e.hp, e.maxHp * 0.31); e.hes = 2; }
@@ -8092,6 +8179,7 @@ function makeShooter() {
           else { e.stopT = 1.2; e.rageT = 1.5; e.rageShot = 0; e.hesBusy = 2.8; sayAll(HZ[30], 0); }   // it stops, then bursts out
         }
       }
+      trumanMove(e, dt);   // after the hesitation check, so the frame it stops it already stands still
       if (e.stopT > 0) {
         // frozen: it twists, its light flickers between the pilot's colour and the wreck's violet, the noise grows
         e.stopT -= dt;
@@ -8102,13 +8190,15 @@ function makeShooter() {
       } else if (e.rageT > 0) {
         // a short, fierce burst, a few rings, then back to the usual
         e.rageT -= dt; e.rageShot -= dt;
-        if (e.rageShot <= 0) { ring(e.x, e.y + 20, 12, 170 * bspd(), rand(0, 1), 5, 2); e.rageShot = 0.5; e.firePoseAt = time; tone(300, 0.1, 'square', 0.03, 120); }
+        e.readyIn = Math.max(0, e.rageShot); e.readyStamp = time;
+        if (e.rageShot <= 0) { ring(e.x, e.y + 20, 12, 170 * bspd(), rand(0, 1), 5, 2); e.rageShot = 0.5; e.spreadFrom = trumanPose(e).spread; e.spreadAt = time; e.firePoseAt = time; tone(300, 0.1, 'square', 0.03, 120); }
       } else {
       const n0 = eb.length;
       const per = e.phase2 ? 3.2 : 6;
       e.mimicT -= dt;
       if (e.mimicT <= 0 || e.mimic === undefined) {
         const first = e.mimic === undefined;
+        e.mimicPrev = e.mimic; e.mimicAt = time;
         e.mimic = first ? currentPilotIndex() : (e.mimic + 1) % PLANES.length;
         e.mimicT = per; e.shotT = 0.5;
         const pl = PLANES[e.mimic];
@@ -8127,7 +8217,8 @@ function makeShooter() {
         e.shotT = [1.6, 1.1, 1.5, 1.3][e.mimic] * (e.phase2 ? 0.85 : 1);
         tone(220 + e.mimic * 60, 0.08, 'square', 0.02, 130);
       }
-      if (e.burst > 0) { e.burstT -= dt; if (e.burstT <= 0) { shootAt(e.x, e.y + 20, 300, 1, 0, 4, 0); eb[eb.length - 1].tint = hexRgb(PLANES[0].look.accent); e.burst--; e.burstT = 0.07; } }
+      e.readyIn = e.shotT / (D.fire * 0.75); e.readyStamp = time;   // seconds to the next shot, for the drawn-in pose
+      if (e.burst > 0) { e.burstT -= dt; if (e.burstT <= 0) { shootAt(e.x, e.y + 20, 300, 1, 0, 4, 0); eb[eb.length - 1].tint = hexRgb(PLANES[0].look.accent); e.burst--; e.burstT = 0.07; e.spreadFrom = 1; e.spreadAt = time; } }
       if (e.missT > 0) {
         // on purpose, wide of the player on both sides; nothing homes in
         e.missT -= dt;
