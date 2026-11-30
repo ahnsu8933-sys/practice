@@ -1805,6 +1805,7 @@ function updateParts(dt) {
   if (parts.length > cap) parts.splice(0, parts.length - cap);
 }
 // radio bubbles are drawn in a second pass, over score numbers and small labels
+let radioTop = null, radioBack = 0;   // a scene may move the radio box (트루먼's last moment: below its feet), easing back by radioBack
 function drawParts() { drawPartsPass(false); drawPartsPass(true); }
 function drawPartsPass(radios) {
   for (const q of parts) {
@@ -2033,7 +2034,7 @@ function drawPartsPass(radios) {
       ctx.save(); ctx.globalAlpha = al;
       ctx.font = '14px "Gowun Dodum", sans-serif';
       const ls = wrapText(q.text, 380), bw = Math.min(440, Math.max(160, ...ls.map(l => ctx.measureText(l).width)) + 32), bh = 30 + ls.length * 19;
-      const ry = Math.min(q.y, H * 0.38 - 60 - bh / 2);   // short screens: above the banner band (H * 0.38 - 56)
+      const ryHome = Math.min(q.y, H * 0.38 - 60 - bh / 2), ry = radioTop !== null ? (radioTop + bh / 2) * (1 - radioBack) + ryHome * radioBack : ryHome;   // short screens: above the banner band (H * 0.38 - 56)
       const bx = q.x - bw / 2, by = ry - bh / 2 + (1 - Math.min(1, age / 0.3)) * 10;
       ctx.fillStyle = 'rgba(16,14,40,0.82)'; ctx.strokeStyle = 'rgba(185,164,255,0.65)'; ctx.lineWidth = 1.5;
       ctx.beginPath(); ctx.roundRect ? ctx.roundRect(bx, by, bw, bh, 10) : ctx.rect(bx, by, bw, bh); ctx.fill(); ctx.stroke();
@@ -7928,19 +7929,24 @@ function makeShooter() {
     if (beam > 0) glowDot(contactX, contactY, 26 * beam + 6, '255,238,250', beam * 0.84);
     if (e.choiceFade > 0) glowDot(e.x, e.y, 74 - 48 * e.choiceFade, '255,255,255', Math.sin(Math.PI * e.choiceFade) * 0.9);
     drawAfterglowTags(t, gx, gyTop, y);   // over 트루먼, not under it
+    // while it still stands at the top, the radio and its words go below its feet (y + 125), one under the other
+    const feet = y + 125;
+    radioTop = feet + 6;
+    { const k = clamp((t - TRUMAN_GUARD) / 0.5, 0, 1); radioBack = k * k * (3 - 2 * k); }   // it leaves to block the shot: the box goes back up
     drawEnemyBullets(eb); drawParts();
+    radioTop = null; radioBack = 0;
     drawPlane(player.x, player.y, 0, player.tilt, 1, player.prop, P.look);
     // its words, under its own name
-    const say = (lines, from, to) => {
+    const say = (lines, from, to, y = H * 0.355) => {
       if (t < from || t >= to) return;
-      const a = clamp((t - from) / 0.45, 0, 1) * clamp((to - t) / 0.4, 0, 1), y = H * 0.355;
+      const a = clamp((t - from) / 0.45, 0, 1) * clamp((to - t) / 0.4, 0, 1);
       ctx.save(); ctx.globalAlpha = a;
       ctx.fillStyle = 'rgba(14,12,38,0.55)'; ctx.fillRect(0, y - 12, W, 50 + lines.length * 32);
       bigText('트루먼', W / 2, y, 16, 'center');
       lines.forEach((l, i) => bigText(l, W / 2, y + 26 + i * 32, 24, 'center'));
       ctx.restore();
     };
-    say(['…싫어. 이건, 내가 고를래.'], TRUMAN_LINE, TRUMAN_HIT);
+    say(['…싫어. 이건, 내가 고를래.'], TRUMAN_LINE, TRUMAN_HIT, Math.max(H * 0.355, feet + 6 + 49 + 22));   // under the radio box
     say(ENDLESS_TALK.guardSay, TRUMAN_SAY, TRUMAN_FADE + 0.6);
   }
   function hitEnemy(e, dmg, flank) {
@@ -8164,7 +8170,7 @@ function makeShooter() {
     if (ruleWind) {
       const add = ruleWind * 1.1 * dt;
       b.drift = b.drift || 0;
-      if (Math.abs(b.drift + add) <= 140) { b.drift += add; b.vx += add; }
+      if (Math.abs(b.drift + add) <= 170) { b.drift += add; b.vx += add; }
     }
     if (b.home > 0 && !player.dead) {
       b.home -= dt;
@@ -8796,7 +8802,7 @@ function makeShooter() {
     enemies = enemies.filter(e => !e.dead && !e.gone);
 
     ruleWind = 0;
-    if (hasRule('wind')) { const g = Math.sin(time * 0.4); ruleWind = Math.abs(g) < 0.3 ? 0 : Math.sign(g) * (Math.abs(g) - 0.3) / 0.7 * 115; if (!windNow) windNow = ruleWind; }
+    if (hasRule('wind')) { const g = Math.sin(time * 0.4); ruleWind = Math.abs(g) < 0.3 ? 0 : Math.sign(g) * (Math.abs(g) - 0.3) / 0.7 * 145; if (!windNow) windNow = ruleWind; }   // 역풍: a little stronger (was 115)
     if (freezeT <= 0) for (const b of eb) moveEnemyBullet(b, dt, ruleWind);
     if (shieldT > 0 && !p.dead) for (const b of eb) if (!b.hit && Math.hypot(b.x - p.x, b.y - p.y) < 64) {
       b.hit = true;
