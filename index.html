@@ -1533,8 +1533,12 @@ function initAudio() {
   if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { actx = null; } }
   if (actx && actx.state === 'suspended') actx.resume().catch(() => {});
 }
+// 트루먼's hesitation scenes mark themselves each frame: the screen edges dim and the sounds drop (hzDuck)
+let hzDuck = 1, hzOn = -9, hzStart = -9;
+function markHz(t) { if (t - hzOn > 0.2 || t < hzOn) hzStart = t; hzOn = t; hzDuck = 0.45; }
 function tone(freq, dur, type = 'square', vol = 0.04, slideTo = 0) {
   if (!actx || muted) return;
+  vol *= hzDuck;
   const t = actx.currentTime;
   const o = actx.createOscillator(), g = actx.createGain();
   o.type = type;
@@ -1547,6 +1551,7 @@ function tone(freq, dur, type = 'square', vol = 0.04, slideTo = 0) {
 }
 let noiseBuf = null;
 function boom(dur = 0.4, vol = 0.18, cutoff = 900) {
+  vol *= hzDuck;
   if (!actx || muted) return;
   if (!noiseBuf) {
     noiseBuf = actx.createBuffer(1, actx.sampleRate, actx.sampleRate);
@@ -3340,24 +3345,87 @@ function drawShadowed(list, echo = false) {
   }
   main.drawImage(shadeCv, 0, 0); main.restore();
 }
-// 보스 트루먼's attack pose: it draws in just before a shot (spread to -0.3, body back), snaps open in 0.06 s
-// with a 4px kick up, then eases back to rest over 0.4 s (held open through 나래's burst). 0 when not fighting.
-function trumanPose(e) {
-  const out = { spread: 0, ready: 0, recoil: 0 };
-  if (!(e.isBoss && e.arrived && e.choicePose === undefined)) return out;
-  const since = time - (e.spreadAt ?? -Infinity), from = e.spreadFrom ?? 0;
-  if (since >= 0 && since < 0.06) out.spread = from + (1 - from) * since / 0.06;
-  else if (e.burst > 0) out.spread = 1;
-  else if (since >= 0.06 && since < 0.46) out.spread = (1 - (since - 0.06) / 0.4) ** 2;
-  if (!reduceMotion) {
-    if (e.readyIn !== undefined && time - (e.readyStamp ?? -9) < 0.1 && e.readyIn < 0.2 && !(e.burst > 0)) {
-      out.ready = 1 - clamp(e.readyIn / 0.2, 0, 1);
-      out.spread = out.spread * (1 - out.ready) - 0.3 * out.ready;
-    }
-    if (since >= 0) out.recoil = since < 0.06 ? 4 * since / 0.06 : 4 * Math.max(0, 1 - (since - 0.06) / 0.2);
+// 보스 트루먼's attack poses. Each shot is a slow gesture: it gathers light into a pose (until the shot),
+// lets it go (0.22–0.35 s), holds (0.3 s) and flows into the next pose; it stands at rest only when the next shot is far off.
+// Pose values: aL/aR arm raise (0 hanging, + outward/up, − across the body), dL/dR forearm toward the camera (1 none),
+// fL/fR fist size, wing (+ open, − folded), leg spread, crouch (+ down, − stretched up), twist (rad), head tilt (rad).
+const TP_REST = { aL: 0, aR: 0, dL: 1, dR: 1, fL: 1, fR: 1, wing: 0, leg: 0, crouch: 0, twist: 0, head: 0 };
+const TRUMAN_POSES = {   // g: gathering, r: released. A = the arm on its side (e.pSide), O = the other arm
+  push:  { src: 'palms', g: { aL: -0.35, aR: -0.35, dL: 0.8, dR: 0.8, crouch: 0.3, wing: -0.15 }, r: { aL: -0.15, aR: -0.15, dL: 0.42, dR: 0.42, fL: 1.3, fR: 1.3, wing: 0.3, crouch: -0.1 } },
+  raise: { src: 'fist', g: { A: 1.5, O: -0.15, head: -0.06, wing: 0.1 }, r: { A: 2.7, O: 0.1, head: -0.1, wing: 0.45, leg: 0.2, crouch: -0.15 } },
+  wings: { src: 'tips', g: { aL: 0.12, aR: 0.12, wing: -0.35, crouch: 0.25 }, r: { aL: 0.4, aR: 0.4, wing: 1.05, leg: 0.35, crouch: -0.15 } },
+  burst: { src: 'core', g: { aL: -0.5, aR: -0.5, dL: 0.8, dR: 0.8, crouch: 1, wing: -0.35 }, r: { aL: 1.15, aR: 1.15, wing: 0.85, leg: 0.5, crouch: -0.35 } },
+  sweep: { src: 'fist', g: { A: -0.95, O: 0.1, twist: -0.1 }, r: { A: 1.55, O: 0.05, twist: 0.1, wing: 0.2 } },
+  aim:    { src: 'fist', g: { A: -0.15, dA: 0.4, fA: 1.3, O: 0.1, crouch: 0.2, wing: 0.2 } },              // 75%: one arm levelled at the player
+  wrench: { src: 'fist', g: { A: 1.7, O: -0.2, twist: 0.18, head: 0.15, wing: 0.5, crouch: -0.1 } },      // 75%: wrenched aside
+  listen: { src: 'core', g: { aL: 0.08, aR: 0.08, head: 0.28, wing: 0.15, crouch: -0.05 } },                // 50%: head tilted, listening
+  clutch: { src: 'core', g: { aL: -2.3, aR: -2.3, dL: 0.55, dR: 0.55, fL: 1.1, fR: 1.1, crouch: 0.6, wing: -0.3 } },   // 30%: both hands to its head
+  palm:  { src: 'palms', g: { aL: 0.25, aR: -0.7, dL: 0.9, dR: 0.9, crouch: 0.7, twist: -0.12 }, r: { aL: -0.28, aR: -0.28, dL: 0.32, dR: 0.32, fL: 1.45, fR: 1.45, crouch: 0.25, wing: 0.5, leg: 0.4 } },   // 장풍: the rage burst only
+};
+const TRUMAN_POSE_SETS = [['sweep', 'raise'], ['push', 'sweep'], ['burst', 'push'], ['wings', 'raise']];   // per copied pilot (나래 마루 바위 새벽)
+const TRUMAN_GATHER = [0.45, 0.5, 0.6, 0.55], TRUMAN_RELEASE = [0.22, 0.25, 0.35, 0.3];
+function trumanPoseTarget(e, name, part) {
+  const P = TRUMAN_POSES[name][part], sd = e.pSide || 1, v = Object.assign({}, TP_REST);
+  for (const k in P) {
+    if (k === 'A') v[sd > 0 ? 'aR' : 'aL'] = P.A;
+    else if (k === 'dA') v[sd > 0 ? 'dR' : 'dL'] = P.dA;
+    else if (k === 'fA') v[sd > 0 ? 'fR' : 'fL'] = P.fA;
+    else if (k === 'O') v[sd > 0 ? 'aL' : 'aR'] = P.O;
+    else v[k] = (k === 'twist' || k === 'head') && name !== 'palm' ? P[k] * sd : P[k];
   }
-  return out;
+  return v;
 }
+function trumanSeg(e, to, d, ph) { e.pa = Object.assign({}, e.pv); e.pb = to; e.pt = 0; e.pd = Math.max(0.05, d); e.ph = ph; }
+function trumanScenePose(e, name, d) { if (e.pPose !== name) { e.pPose = name; trumanSeg(e, trumanPoseTarget(e, name, 'g'), d, 'scene'); } }
+function trumanNextPose(e) {
+  const set = TRUMAN_POSE_SETS[e.mimic ?? 0];
+  e.pIdx = (e.pIdx || 0) + 1;
+  let name = set[e.pIdx % set.length];
+  if (name === e.pPose) name = set[++e.pIdx % set.length];   // never the same gesture twice in a row
+  if (name === 'raise' || name === 'sweep') e.pSide = e.pSide === 1 ? -1 : 1;   // left and right in turn
+  return (e.pPose = name);
+}
+// called every update while it fights (and in the last copy before the choice)
+function trumanAnimate(e, dt) {
+  if (!e.pv) { e.pv = Object.assign({}, TP_REST); e.pa = e.pv; e.pb = e.pv; e.pt = e.pd = 1; e.ph = 'rest'; }
+  const m = e.mimic ?? 0, done = e.pt >= e.pd, G = TRUMAN_GATHER[m];
+  const ready = e.readyStamp !== undefined && time - e.readyStamp < 0.1 && !(e.stopT > 0) && !(e.rageT > 0) ? e.readyIn : Infinity;
+  if (e.hz) {
+    // the 75% and 50% scenes set their own poses (updateTrumanHz)
+  } else if (e.stopT > 0) {
+    // frozen: it clutches its head; in the last 0.45 s it gathers the 장풍 at its waist
+    if (e.stopT <= 0.45) { if (e.ph !== 'gather' || e.pPose !== 'palm') { if (e.pPose === 'clutch') e.armsOverUntil = time + 0.3; e.pPose = 'palm'; trumanSeg(e, trumanPoseTarget(e, 'palm', 'g'), e.stopT, 'gather'); } }
+    else trumanScenePose(e, 'clutch', 0.6);
+  } else if (e.rageT > 0) {
+    if (e.ph === 'release' && done) e.ph = 'hold';                       // palms out through the burst
+  } else if (e.pPose === 'palm') {
+    trumanSeg(e, TP_REST, 0.8, 'return'); e.pPose = null; e.pLock = time + 0.8;   // after the 장풍 it straightens up slowly
+  } else {
+    const canGather = (e.ph === 'rest' || e.ph === 'settle' || e.ph === 'return' || (e.ph === 'hold' && e.holdT < 0.2)) && time >= (e.pLock || 0);
+    if (ready <= G && canGather) trumanSeg(e, trumanPoseTarget(e, trumanNextPose(e), 'g'), Math.max(0.12, ready), 'gather');
+    else if (e.ph === 'release' && done) { e.ph = 'hold'; e.holdT = 0.3; }
+    else if (e.ph === 'hold') {
+      if (!(e.burst > 0)) e.holdT -= dt;                                    // held through 나래's burst
+      if (e.holdT <= 0) {
+        if (!(ready - G <= 0.8)) trumanSeg(e, TP_REST, 0.8, 'return');      // a long wait: back to rest
+        else { const mid = {}; for (const k in TP_REST) mid[k] = e.pv[k] + (TP_REST[k] - e.pv[k]) * 0.5; trumanSeg(e, mid, ready - G, 'settle'); }   // else half way, then the next pose
+      }
+    } else if (e.ph === 'return' && done) e.ph = 'rest';
+  }
+  e.pt += dt;
+  const u = clamp(e.pt / e.pd, 0, 1), k = e.ph === 'release' ? 1 - (1 - u) ** 3 : u * u * (3 - 2 * u);
+  for (const key in TP_REST) e.pv[key] = e.pa[key] + (e.pb[key] - e.pa[key]) * k;
+}
+// a shot: the gathered pose is let go (a rage shot while the 장풍 is held only pushes the palms again)
+function trumanFired(e) {
+  if (!e.pv || e.relAt === time) return;
+  if (e.pPose === 'palm' && e.ph === 'hold') { e.pulseAt = time; return; }
+  const name = e.ph === 'gather' && e.pPose ? e.pPose : trumanNextPose(e);
+  trumanSeg(e, trumanPoseTarget(e, name, 'r'), name === 'palm' ? 0.25 : TRUMAN_RELEASE[e.mimic ?? 0], 'release');
+  e.relAt = time; e.relPose = name; e.trail = [];
+}
+// the pose to draw: at rest whenever it isn't fighting (arriving, the choice, the guard)
+const trumanPoseNow = e => (e.isBoss && e.arrived && e.choicePose === undefined && e.pv) ? e.pv : TP_REST;
 const mixRgb = (a, b, k) => { const p = a.split(','), q = b.split(','); return p.map((v, j) => Math.round(+v + (q[j] - v) * k)).join(','); };
 function drawEnemy(e) {
   ctx.save();
@@ -3768,7 +3836,13 @@ function drawEnemy(e) {
     const pose = e.choicePose ?? time, opacity = ctx.globalAlpha;
     const shotAge = pose - (e.firePoseAt ?? -Infinity);
     const fighting = e.isBoss && e.arrived && e.choicePose === undefined;
-    const tp = trumanPose(e), spread = tp.spread;   // 0 at rest; -0.3 drawn in; 1 fully open
+    const P = trumanPoseNow(e), pulse = fighting && !reduceMotion ? Math.sin(Math.PI * clamp((time - (e.pulseAt ?? -9)) / 0.22, 0, 1)) : 0;
+    const tips = [], fistAt = {};
+    const hz = fighting ? e.hz : null, stopping = fighting && e.stopT > 0;
+    const tremble = !reduceMotion && hz && hz.k === 75 && hz.beat !== 'wrench' ? clamp((hz.t - 1) / 3, 0, 1) * (hz.beat === 'pull' ? 1.6 : 1) : 0;
+    const pullK = hz && hz.k === 75 && hz.beat === 'pull' ? clamp((hz.t - hz.bt) / 1.5, 0, 1) : stopping ? clamp((3 - e.stopT) / 2.5, 0, 1) : 0;
+    const twitch = stopping && !reduceMotion ? pullK : 0;
+    const armsOver = (e.guardPose || 0) > 0 || (fighting && (e.pPose === 'clutch' || time < (e.armsOverUntil || 0)));
     const charged = fighting && e.firePoseAt !== undefined;
     const surge = charged && !reduceMotion ? 1 - clamp(shotAge / 0.42, 0, 1) : 0;
     const guard = e.guardPose || 0;
@@ -3798,21 +3872,24 @@ function drawEnemy(e) {
     const switchAge = fighting ? time - (e.mimicAt ?? -9) : 9;
     const shiver = !still && switchAge < 0.3 ? Math.sin(time * 95) * 2 * (1 - switchAge / 0.3) : 0;
     const kick = still ? 0 : 3 * clamp(1 - (time - (e.kickAt ?? -9)) / 0.15, 0, 1);
-    const fwd = fighting ? e.fwd || 0 : 0, hunch = 2.5 * fwd;
+    const fwd = fighting ? e.fwd || 0 : 0, hunch = 2.5 * fwd + 4 * P.crouch;
+    const recoil = still ? 0 : 1.5 * Math.sin(Math.PI * clamp((time - (e.relAt ?? -9)) / 0.35, 0, 1));
     const sink = fighting && e.landAt !== undefined ? 6 * Math.sin(Math.PI * clamp((time - e.landAt) / 0.45, 0, 1)) : 0;
     const lean = still ? 0 : e.lean || 0, lag = still ? 0 : (e.leanLag || 0) - lean;
     // a new copy: the chest light turns first (0.15 s), then the new wing lights root to tip and the old one dims (0.3 s)
     const coreK = reduceMotion ? 1 : clamp(switchAge / 0.15, 0, 1), wingK = reduceMotion ? 1 : clamp((switchAge - 0.15) / 0.3, 0, 1);
     const prevM = e.mimicPrev !== e.mimic ? e.mimicPrev : undefined;
-    ctx.save(); ctx.translate(shiver, bob - 2.5 * tp.ready - tp.recoil + 6 * fwd + sink - kick);
-    if (lean) ctx.rotate(lean);
+    ctx.save(); ctx.translate(shiver + Math.sin(time * 70) * 1.5 * tremble, bob - recoil + 6 * fwd + 5 * P.crouch + sink - kick);
+    if (lean || P.twist) ctx.rotate(lean + P.twist);
+    if (pullK > 0) glowDot(0, -30, 50 + 40 * pullK, '150,70,230', 0.22 + 0.33 * pullK);   // the wreck's violet spreading from its back
     drawTrumanCoil(false, currentColor, pose, surge);
     // wings: four thin blades from the back, one per pilot colour
     for (let i = 0; i < 4; i++) {
       const sd = i < 2 ? -1 : 1, up = i % 2 === 0, len = up ? 104 : 80, a0 = sd > 0 ? (up ? -0.55 : -0.05) : Math.PI - (up ? -0.55 : -0.05);
       const sw = Math.sin(pose * 1.8 + (up ? 0 : 0.7)) * 0.17 + Math.sin(pose * 3.1 + i) * 0.03, ox = sd * 22, oy = -40;
-      const wingAngle = a0 + sd * (sw + 0.40 * (guard > 0 ? Math.max(spread, guard) : spread)) - lag;
+      const wingAngle = a0 + sd * (sw + 0.40 * (guard > 0 ? guard : P.wing) + (twitch ? Math.sin(time * 31 + i * 2) * 0.12 * twitch : 0)) - lag;
       const tx = ox + Math.cos(wingAngle) * len, ty = oy + Math.sin(wingAngle) * len;
+      tips[i] = [tx, ty];
       let gw;
       if (LITE) gw = col(acc[i]);
       else { gw = ctx.createLinearGradient(ox, oy, tx, ty); gw.addColorStop(0, W2); gw.addColorStop(1, col(acc[i])); }
@@ -3833,9 +3910,9 @@ function drawEnemy(e) {
     // legs: thighs, knee guards, heavy shins, blocky feet; each sways a little at the hip, its thruster with it
     for (const sd of [-1, 1]) {
       const slideSide = e.guardSlideSide || 0, leading = sd === slideSide;
-      ctx.save(); ctx.translate(sd * 14, 22 - 8 * spread - (leading ? 15 * guard : 0));
+      ctx.save(); ctx.translate(sd * 14, 22 - 8 * P.leg - (leading ? 15 * guard : 0));
       ctx.scale(1, TRUMAN_LEG_SCALE * (leading ? 1 - 0.25 * guard : 1));
-      ctx.rotate(Math.sin(pose * 1.3 + sd * 1.2) * 0.07 - sd * 0.24 * spread
+      ctx.rotate(Math.sin(pose * 1.3 + sd * 1.2) * 0.07 - sd * 0.24 * P.leg
         + slideSide * guard * (leading ? -0.25 : 0.55));
       ctx.translate(-sd * 14, -22);
       const fl = 18 + 2.5 * Math.sin(pose * 7.3 + sd * 1.7) + 1.5 * Math.sin(pose * 12.1 + sd * 0.6) + (fighting ? 5 * (e.dashK || 0) : 0), g = ctx.createLinearGradient(0, 92, 0, 92 + fl);
@@ -3855,28 +3932,30 @@ function drawEnemy(e) {
     for (const sd of [-1, 1]) poly([sd * 12, 12, sd * 26, 14, sd * 27, 34, sd * 15, 32], W2);
     // arms: upper arm, elbow, forearm, fist (a little away from the body)
     const drawArms = () => { for (const sd of [-1, 1]) {
-      ctx.save(); ctx.translate(sd * 46, -32 - 10 * spread);
-      const idleArm = sd * (Math.sin(pose * 1.5 + sd * 1.3) * 0.13 + 0.03 - 0.92 * spread);
-      ctx.rotate(idleArm * (1 - guard) + sd * 2.36 * guard - lag * 0.6);
+      const aS = sd > 0 ? P.aR : P.aL, dS = (sd > 0 ? P.dR : P.dL) - 0.08 * pulse, fS = (sd > 0 ? P.fR : P.fL) + 0.08 * pulse;
+      ctx.save(); ctx.translate(sd * 46, -32 + hunch);
+      const idleArm = sd * (Math.sin(pose * 1.5 + sd * 1.3) * 0.13 * (1 - Math.min(1, Math.abs(aS))) + 0.03 - aS);
+      const armRot = idleArm * (1 - guard) + sd * 2.36 * guard - lag * 0.6 + (tremble && sd === (e.pSide || 1) ? Math.sin(time * 53) * 0.06 * tremble : 0);
+      ctx.rotate(armRot);
+      { const fy = 34 + 31 * dS; fistAt[sd] = [sd * 46 + sd * Math.cos(armRot) - fy * Math.sin(armRot), -32 + hunch + sd * Math.sin(armRot) + fy * Math.cos(armRot)]; }
       ctx.translate(-sd * 46, 32);
       poly([sd * 40, -34, sd * 52, -30, sd * 50, -6, sd * 40, -8], W2);
       ctx.fillStyle = DK; ctx.beginPath(); ctx.arc(sd * 46, -5, 6, 0, TAU); ctx.fill();
       current(sd * 46, -31, sd * 46, -5, 0.09);
       // A shorter forearm and larger fist make the bend read toward the camera.
-      const forearmDepth = 1 - 0.42 * Math.max(0, spread);
+      const forearmDepth = dS;
       ctx.save(); ctx.translate(0, -5); ctx.scale(1, forearmDepth); ctx.translate(0, 5);
       poly([sd * 38, -2, sd * 56, 0, sd * 54, 26, sd * 40, 26], W1);
       ctx.fillStyle = TR; ctx.fillRect(sd > 0 ? 40 : -54, 8, 14, 3);
       current(sd * 46, -5, sd * 46, 26, 0.13);
       ctx.restore();
-      const fistSize = 1 + 0.22 * Math.max(0, spread);
+      const fistSize = fS;
       ctx.translate(sd * 46, -5 + 31 * forearmDepth);
       ctx.scale(fistSize, fistSize); ctx.translate(-sd * 46, -26);
       ctx.fillStyle = W3; rr(sd > 0 ? 39 : -55, 26, 16, 14, 4); ctx.fill();   // fist
       ctx.fillStyle = DK; for (let k = 0; k < 3; k++) ctx.fillRect(sd > 0 ? 41 + k * 4.5 : -53 + k * 4.5, 29, 3, 8);
       ctx.restore();
     } };
-    if (!guard) drawArms();
     // chest: a broad angular plate with vents and the factory's light in a hexagonal core
     poly([-34, -46, 34, -46, 30, -16, 18, 6, -18, 6, -30, -16], W1);
     poly([-34, -46, 34, -46, 31, -38, -31, -38], W2);
@@ -3889,6 +3968,7 @@ function drawEnemy(e) {
     const coreRgb = e.mimic === undefined ? '190,120,255' : coreK < 1 ? mixRgb(prevM !== undefined ? hexRgb(acc[prevM]) : '190,120,255', hexRgb(acc[e.mimic]), coreK) : hexRgb(acc[e.mimic]);
     glowDot(0, -10, (e.mimic !== undefined ? 18 : 12) + breath * 5, coreRgb, 0.5 + 0.3 * breath + 0.2 * blink);
     ctx.fillStyle = '#f3ecff'; ctx.beginPath(); ctx.arc(0, -10, 3.5, 0, TAU); ctx.fill();
+    if (!armsOver) drawArms();
     // shoulder armour: big angled blocks with three vents
     for (const sd of [-1, 1]) {
       ctx.save(); ctx.translate(0, Math.sin(pose * 1.5 + sd * 1.3) * 1.6 + hunch);
@@ -3900,7 +3980,7 @@ function drawEnemy(e) {
     }
     // head: helmet with a single crest blade and two short side antennae; the face is a blank mirror
     ctx.fillStyle = DK; ctx.fillRect(-6, -58 + hunch, 12, 8);
-    ctx.save(); ctx.translate(0, -56 + hunch); ctx.rotate(Math.sin(pose * 0.9) * 0.08); ctx.translate(0, 56);
+    ctx.save(); ctx.translate(0, -56 + hunch); ctx.rotate(Math.sin(pose * 0.9) * 0.08 + P.head); ctx.translate(0, 56);
     poly([-14, -84, 14, -84, 16, -64, 10, -56, -10, -56, -16, -64], W1);
     poly([-3, -84, 3, -84, 2, -102, -2, -102], TR);                          // crest blade
     for (const sd of [-1, 1]) { const q = Math.sin(pose * 4 + sd) * 2; poly([sd * 14, -78, sd * 16, -78, sd * 24 + q, -94, sd * 21 + q, -95], W3); }
@@ -3915,8 +3995,61 @@ function drawEnemy(e) {
     }
     poly([-7, -62, 7, -62, 4, -56, -4, -56], W2);                            // chin guard
     ctx.restore();
-    if (guard) drawArms();
+    if (armsOver) drawArms();
     for (const sd of [-1, 1]) current(0, -10, sd * 49, -39, 0);
+    if (hz && hz.k === 50) for (let i = 0; i < (hz.lit || 0); i++) glowDot(tips[i][0], tips[i][1], 18, hexRgb(acc[i]), 0.85);   // it listens: one wing per voice
+    if (hz && hz.k === 75 && hz.beat !== 'wrench' && fistAt[e.pSide || 1]) {   // the light it can't bring itself to fire
+      const [x, y] = fistAt[e.pSide || 1], k = Math.min(1, hz.t / 1.5);
+      glowDot(x, y, 8 + 12 * k, hz.beat === 'pull' && Math.floor(time * 8) % 2 ? '150,70,230' : hexRgb(acc[e.mimic ?? 0]), 0.35 + 0.45 * k);
+    }
+    if (time - (e.wardAt ?? -9) < 0.25) {   // shots glance off while it hesitates
+      ctx.strokeStyle = `rgba(220,210,255,${(0.35 * (1 - (time - e.wardAt) / 0.25)).toFixed(3)})`; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.ellipse(0, -5, 78, 112, 0, 0, TAU); ctx.stroke();
+    }
+    if (fighting && e.pv) {
+      const palm = e.pPose === 'palm' || e.relPose === 'palm';
+      const rgb = palm ? mixRgb(hexRgb(acc[e.mimic ?? 0]), '150,70,230', 0.45) : hexRgb(acc[e.mimic ?? 0]);
+      const srcOf = name => {
+        const src = name && TRUMAN_POSES[name].src, side = (e.pSide || 1) > 0 ? 1 : -1;
+        if (src === 'palms') return [[(fistAt[-1][0] + fistAt[1][0]) / 2, (fistAt[-1][1] + fistAt[1][1]) / 2]];
+        if (src === 'fist') return [fistAt[side]];
+        if (src === 'tips') return tips;
+        if (src === 'core') return [[0, -10 + hunch]];
+        return [];
+      };
+      if (e.ph === 'gather' && e.pPose) {
+        const k = clamp(e.pt / e.pd, 0, 1);
+        for (const [x, y] of srcOf(e.pPose)) {
+          glowDot(x, y, 6 + 16 * k, rgb, 0.25 + 0.55 * k);
+          if (!LITE) for (let j = 0; j < 4; j++) {   // specks drawn in toward it
+            const f = (time * 1.6 + j / 4) % 1, an = j * 1.57 + time * 1.3, r = 30 * (1 - f);
+            ctx.fillStyle = `rgba(${rgb},${(f * k).toFixed(3)})`; ctx.beginPath(); ctx.arc(x + Math.cos(an) * r, y + Math.sin(an) * r, 2, 0, TAU); ctx.fill();
+          }
+        }
+      }
+      if (palm && e.ph === 'hold') for (const [x, y] of srcOf('palm')) glowDot(x, y, 18 + 10 * pulse, rgb, 0.55 + 0.4 * pulse);
+      const age = time - (e.relAt ?? -9);
+      if (age >= 0 && age < 0.5) {
+        const u = age / 0.5, big = e.relPose === 'burst' ? 80 : e.relPose === 'palm' ? 60 : 45;
+        for (const [x, y] of srcOf(e.relPose)) {
+          glowDot(x, y, 20 + 16 * u, rgb, 0.9 * (1 - u));
+          ctx.strokeStyle = `rgba(${rgb},${(0.7 * (1 - u)).toFixed(3)})`; ctx.lineWidth = 1 + 3 * (1 - u);
+          ctx.beginPath(); ctx.arc(x, y, 10 + big * u, 0, TAU); ctx.stroke();
+          if (e.relPose === 'raise') {   // a column of light up from the fist
+            ctx.strokeStyle = `rgba(${rgb},${(0.8 * (1 - u)).toFixed(3)})`; ctx.lineWidth = 6 * (1 - u) + 1;
+            ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y - 40 - 50 * u); ctx.stroke();
+          }
+        }
+        if (e.relPose === 'sweep') {   // the fist's path stays lit for a moment
+          const f = fistAt[(e.pSide || 1) > 0 ? 1 : -1];
+          (e.trail = e.trail || []).push([f[0], f[1]]); if (e.trail.length > 10) e.trail.shift();
+          if (e.trail.length > 1) {
+            ctx.strokeStyle = `rgba(${rgb},${(0.75 * (1 - u)).toFixed(3)})`; ctx.lineWidth = 7 * (1 - u) + 1; ctx.lineCap = 'round';
+            ctx.beginPath(); e.trail.forEach(([x, y], j) => j ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.stroke();
+          }
+        }
+      }
+    }
     drawTrumanCoil(true, currentColor, pose, surge);
     ctx.restore();
 
@@ -7412,6 +7545,53 @@ function makeShooter() {
     });
   }
 
+  // A hesitation scene starts: the enemy shots on screen scatter, nothing reaches the player and 트루먼 takes no damage
+  // until it is over (the 30% one ends when the rage burst starts).
+  function trumanHzStart(e, k) {
+    for (const b of eb) spark(b.x, b.y, '232,231,255', 2, 44);
+    eb = []; e.burst = 0;
+    e.hz = k !== 30 ? { k, t: 0 } : null;
+  }
+  function trumanHzEnd(e) {
+    e.hz = null; e.hesTint = null;
+    trumanSeg(e, TP_REST, 0.8, 'return'); e.pPose = null; e.pLock = time + 0.8;
+  }
+  function updateTrumanHz(e, dt) {
+    const z = e.hz, HZ = ENDLESS_TALK.hesitate;
+    z.t += dt;
+    const showing = txt => parts.some(q => q.kind === 'radio' && q.text === txt && q.life - (q.max - q.wait) <= 0);
+    const gone = txt => !parts.some(q => q.kind === 'radio' && q.text === txt);
+    const wide = n0 => { for (let i = n0; i < eb.length; i++) { const b = eb[i], a = Math.atan2(b.vy, b.vx) + (i % 2 ? 0.75 : -0.75), sp = Math.hypot(b.vx, b.vy); b.vx = Math.cos(a) * sp; b.vy = Math.sin(a) * sp; b.home = 0; } };
+    if (e.burst > 0) {   // 나래's burst from the wrenched shot plays out here, wide as well
+      e.burstT -= dt;
+      if (e.burstT <= 0) { const n0 = eb.length; shootAt(e.x, e.y + 20, 300, 1, 0, 4, 0); eb[eb.length - 1].tint = hexRgb(PLANES[0].look.accent); wide(n0); e.burst--; e.burstT = 0.07; }
+    }
+    if (z.k === 75) {
+      // 1 "…쏘면… 안 되는데…." it levels one arm at the player and gathers light; the arm starts to shake
+      // 2 "…우리… 하늘…." the wreck's violet spreads from its back and pulls the arm back to the player
+      // 3 "…아니야. 우리… 하늘이야." it wrenches the arm aside: the shot flies wide on both sides
+      if (!z.beat) { z.beat = 'aim'; e.pSide = player.x >= e.x ? 1 : -1; trumanScenePose(e, 'aim', 0.6); }
+      if (z.beat === 'aim' && (showing(HZ[75][1][1]) || z.t > 4.5)) { z.beat = 'pull'; z.bt = z.t; }
+      if (z.beat === 'pull' && (showing(HZ[75][2][1]) || z.t - z.bt > 4.5)) {
+        z.beat = 'wrench'; z.bt = z.t;
+        const n0 = eb.length;
+        const side = e.pSide; fireTrumanAs(e, e.mimic ?? 0, false); e.pSide = side;
+        wide(n0);
+        e.missT = 1.2;   // 나래's burst that follows goes wide too
+        e.relPose = 'aim';
+        trumanScenePose(e, 'wrench', 0.3);
+        shake = Math.max(shake, 0.2); tone(180, 0.3, 'sawtooth', 0.03, 90);
+      }
+      e.hesTint = z.beat === 'pull' ? (Math.floor(time * 8) % 2 ? hexRgb(PLANES[e.mimic ?? 0].look.accent) : '150,70,230') : null;
+      if (z.beat === 'wrench' && z.t - z.bt > 1.4) trumanHzEnd(e);
+    } else {
+      // "…너희는… 왜… 서로를… 부르지?" it stops, tilts its head and listens; its four wings light one by one
+      if (!z.beat) { z.beat = 'listen'; e.pSide = player.x >= e.x ? 1 : -1; trumanScenePose(e, 'listen', 0.7); }
+      const lit = clamp(Math.floor((z.t - 1) / 0.6) + 1, 0, 4);
+      if (lit > (z.lit || 0)) { z.lit = lit; tone(500 + lit * 110, 0.3, 'sine', 0.025, 0); }
+      if ((z.t > 2 && gone(ENDLESS_TALK.trumanAsk)) || z.t > 6) trumanHzEnd(e);
+    }
+  }
   function trumanChoiceDue(e) {
     return e.isBoss && e.type === 'truman' && bossNew?.id === 'truman' && !bossNew.echo && !bossDuo &&
       camp.act === 4 && !camp.attack;
@@ -7419,6 +7599,7 @@ function makeShooter() {
   function startTrumanChoice(e) {
     const pilot = currentPilotIndex();
     e.hp = Math.max(1, e.hp);
+    e.hz = null;
     e.flash = 0; if (e.mimic !== pilot) { e.mimicPrev = e.mimic; e.mimicAt = time; } e.mimic = pilot; e.burst = 0;
     e.lean = e.leanV = e.leanLag = 0; e.dashK = 0; e.landAt = undefined;
     trumanChoice = { e, pilot, t: 0, shotT: 0, x: e.x, y: e.y, gx: clamp(player.x, 74, W - 74) };
@@ -7438,7 +7619,7 @@ function makeShooter() {
         fireTrumanAs(e, c.pilot, false);
         c.shotT = [0.56, 0.43, 0.59, 0.39][c.pilot];
       }
-      { e.readyIn = c.shotT; e.readyStamp = time;
+      { e.readyIn = c.shotT; e.readyStamp = time; trumanAnimate(e, dt);
         tone(220 + c.pilot * 60, 0.08, 'square', 0.02, 130);
       }
       if (e.burst > 0) {
@@ -7446,7 +7627,7 @@ function makeShooter() {
         if (e.burstT <= 0) {
           shootAt(e.x, e.y + 20, 300, 1, 0, 4, 0);
           eb[eb.length - 1].tint = hexRgb(PLANES[0].look.accent);
-          e.burst--; e.burstT = 0.055; e.spreadFrom = 1; e.spreadAt = time;
+          e.burst--; e.burstT = 0.055;
         }
       }
       for (const b of eb) moveEnemyBullet(b, dt);
@@ -7657,6 +7838,7 @@ function makeShooter() {
   }
   function hitEnemy(e, dmg, flank) {
     if (e.dead || trumanChoice) return;
+    if (e.type === 'truman' && e.isBoss && (e.hz || e.stopT > 0)) { e.wardAt = time; return; }   // a faint shell while it hesitates
     if (e.armored && turretsLeft()) { e.flash = 0.03; return; }
     if (e.shield > 0 && !flank) {
       const a = Math.min(e.shield, dmg);
@@ -7858,6 +8040,7 @@ function makeShooter() {
   function hurtPlayer() {
     if (camp.replay) return;   // the gallery replay: only the scene matters
     if (player.inv > 0 || player.dead || scene || shieldT > 0 || finale || trumanChoice) return;
+    if (enemies.some(o => o.type === 'truman' && o.isBoss && (o.hz || o.stopT > 0))) return;   // nothing reaches the player while 트루먼 hesitates
     player.hp--;
     if (camp.daily) camp.daily.hits++;
     player.inv = 2;
@@ -7895,7 +8078,7 @@ function makeShooter() {
     }
   }
   function fireTrumanAs(e, k, light) {
-    e.spreadFrom = trumanPose(e).spread; e.spreadAt = time;   // the pose snaps open from wherever it was
+    trumanFired(e);   // the gathered pose is let go
     e.firePoseAt = time;
     const tint = hexRgb(PLANES[k].look.accent);
     if (k === 0) {
@@ -7932,7 +8115,7 @@ function makeShooter() {
   function trumanMove(e, dt) {
     const g = TRUMAN_GAIT[e.mimic ?? 0], dm = e.freeze > 0 ? 0 : dt, ease = k => k * k * (3 - 2 * k);
     if (e.bx === undefined) Object.assign(e, { bx: W / 2, by: 155, mv: 'hold', mvT: 0.6, brPh: 0, brA: 6, lean: 0, leanV: 0, leanLag: 0, fwd: 0, dashK: 0 });
-    const still = e.stopT > 0 || e.rageT > 0, px = e.bx;
+    const still = e.stopT > 0 || e.rageT > 0 || !!e.hz, px = e.bx;
     if (still) { e.mv = 'hold'; e.mvT = g.hold * (e.phase2 ? 0.8 : 1); }
     else if (e.mv === 'hold') {
       e.mvT -= dm;
@@ -8172,13 +8355,14 @@ function makeShooter() {
         const sayAll = (lines, delay) => lines.forEach(([n, t]) => radioToast(n, t, delay, true, 3.2));   // shorter, so the words keep up with what it does
         e.hes = e.hes || 0;
         if (e.hesBusy > 0) e.hesBusy -= dt;
-        else if (e.hes < 3 && !player.dead && e.hp <= e.maxHp * marks[e.hes] && !parts.some(q => q.kind === 'radio' && q.hold)) {   // the last one has finished speaking
+        else if (e.hes < 3 && !e.hz && !player.dead && e.hp <= e.maxHp * marks[e.hes] && !parts.some(q => q.kind === 'radio' && q.hold)) {   // the last one has finished speaking
           const k = e.hes++;
-          if (k === 0) { e.missT = 1; e.hesBusy = 1.1; sayAll(HZ[75], 0); }                     // its shots go wide
-          else if (k === 1) { e.hesBusy = 1.2; sayAll([['???', ENDLESS_TALK.trumanAsk]], 1); }    // a question, a second after the rage
-          else { e.stopT = 1.2; e.rageT = 1.5; e.rageShot = 0; e.hesBusy = 2.8; sayAll(HZ[30], 0); }   // it stops, then bursts out
+          if (k === 0) { e.hesBusy = 1.1; sayAll(HZ[75], 0); trumanHzStart(e, 75); }                // it aims, is pulled back, and wrenches its shot wide
+          else if (k === 1) { e.hesBusy = 1.2; sayAll([['???', ENDLESS_TALK.trumanAsk]], 1); trumanHzStart(e, 50); }   // it stops and listens to the question
+          else { e.stopT = 3.0; e.rageT = 1.5; e.rageShot = 0; e.hesBusy = 4.6; sayAll(HZ[30], 0); trumanHzStart(e, 30); }   // it clutches its head, then bursts out
         }
       }
+      if (e.hz || e.stopT > 0) markHz(time);
       trumanMove(e, dt);   // after the hesitation check, so the frame it stops it already stands still
       if (e.stopT > 0) {
         // frozen: it twists, its light flickers between the pilot's colour and the wreck's violet, the noise grows
@@ -8191,7 +8375,9 @@ function makeShooter() {
         // a short, fierce burst, a few rings, then back to the usual
         e.rageT -= dt; e.rageShot -= dt;
         e.readyIn = Math.max(0, e.rageShot); e.readyStamp = time;
-        if (e.rageShot <= 0) { ring(e.x, e.y + 20, 12, 170 * bspd(), rand(0, 1), 5, 2); e.rageShot = 0.5; e.spreadFrom = trumanPose(e).spread; e.spreadAt = time; e.firePoseAt = time; tone(300, 0.1, 'square', 0.03, 120); }
+        if (e.rageShot <= 0) { ring(e.x, e.y + 20, 12, 170 * bspd(), rand(0, 1), 5, 2); e.rageShot = 0.5; trumanFired(e); e.firePoseAt = time; tone(300, 0.1, 'square', 0.03, 120); }
+      } else if (e.hz) {
+        updateTrumanHz(e, dt);   // the 75% / 50% scene: no moving, no shooting
       } else {
       const n0 = eb.length;
       const per = e.phase2 ? 3.2 : 6;
@@ -8217,8 +8403,8 @@ function makeShooter() {
         e.shotT = [1.6, 1.1, 1.5, 1.3][e.mimic] * (e.phase2 ? 0.85 : 1);
         tone(220 + e.mimic * 60, 0.08, 'square', 0.02, 130);
       }
-      e.readyIn = e.shotT / (D.fire * 0.75); e.readyStamp = time;   // seconds to the next shot, for the drawn-in pose
-      if (e.burst > 0) { e.burstT -= dt; if (e.burstT <= 0) { shootAt(e.x, e.y + 20, 300, 1, 0, 4, 0); eb[eb.length - 1].tint = hexRgb(PLANES[0].look.accent); e.burst--; e.burstT = 0.07; e.spreadFrom = 1; e.spreadAt = time; } }
+      e.readyIn = e.shotT / (D.fire * 0.75); e.readyStamp = time;   // seconds to the next shot: when to start gathering
+      if (e.burst > 0) { e.burstT -= dt; if (e.burstT <= 0) { shootAt(e.x, e.y + 20, 300, 1, 0, 4, 0); eb[eb.length - 1].tint = hexRgb(PLANES[0].look.accent); e.burst--; e.burstT = 0.07; } }
       if (e.missT > 0) {
         // on purpose, wide of the player on both sides; nothing homes in
         e.missT -= dt;
@@ -8228,6 +8414,7 @@ function makeShooter() {
         }
       }
       }
+      trumanAnimate(e, dt);   // its poses (after the shots this frame)
     } else if (e.type === 'seed') {
       // 민들레: drops seeds that sprout into small craft unless shot first; every grown craft makes the body tougher.
       // Below half a gust blows seeds across the whole screen.
@@ -11517,6 +11704,7 @@ for (const [id, fn] of [['bombBtn', 'bomb'], ['ultBtn', 'ult']]) {
 let menuProp = 0;
 function update(dt) {
   time += dt;
+  if (hzDuck < 1 && (time - hzOn > 0.25 || time < hzOn)) hzDuck = 1;
   const pausedLike = App.mode === 'paused' || (App.mode === 'settings' && App.setFrom === 'paused');
   const playing = App.game && (App.mode === 'play' || pausedLike);
   Music.play(playing && App.game.music ? App.game.music() : 'menu');
@@ -11572,6 +11760,12 @@ function draw() {
   }
   ctx.restore();
   if (flashT > 0) { ctx.fillStyle = `rgba(${flashColor},${Math.min(calmOn() ? 0.25 : 0.85, flashT * 1.2)})`; ctx.fillRect(0, 0, W, H); }   // 번쩍임 줄이기 caps the whole-screen flash
+  if (App.mode === 'play' && time >= hzOn && time - hzOn < 0.6) {   // 트루먼 hesitates: the edges of the screen dim
+    const a = Math.min(clamp((time - hzStart) / 0.6, 0, 1), clamp(1 - (time - hzOn) / 0.6, 0, 1)) * 0.55;
+    const g = ctx.createRadialGradient(W / 2, H * 0.4, H * 0.22, W / 2, H * 0.45, H * 0.75);
+    g.addColorStop(0, 'rgba(8,4,20,0)'); g.addColorStop(1, `rgba(8,4,20,${a.toFixed(3)})`);
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  }
   if (hurtFx > 0 && App.mode === 'play') {
     const a = Math.min(1, hurtFx / 0.6), g = ctx.createRadialGradient(W / 2, H / 2, H * 0.32, W / 2, H / 2, H * 0.72);
     g.addColorStop(0, 'rgba(255,30,60,0)'); g.addColorStop(1, `rgba(255,30,60,${0.55 * a})`);
