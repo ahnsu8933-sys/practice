@@ -11740,6 +11740,8 @@ function renderSetup() {
       seg.append(b);
     });
   }
+  // the cards are built once: redraw their planes whenever the livery picked in 출격 일지 changes
+  { const lk = curLivery().id; if (renderSetup.liv !== lk) { [...list.children].forEach((b, i) => { const cv = b.querySelector && b.querySelector('canvas'); if (cv && cv.getContext) drawPreview(cv, PLANES[i]); }); renderSetup.liv = lk; } }
   [...list.children].forEach((b, i) => {
     b.setAttribute('aria-pressed', String(i === App.setup.plane));
     const seen = Save.seenEnding(PLANES[i].pilot.id);
