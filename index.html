@@ -11,6 +11,7 @@ body { margin: 0; font: 14px system-ui, sans-serif; }
 [hidden] { display: none !important; }
 </style>
 <title>구름바다 요격전</title>
+<meta name="claude:search" content="구름바다 위를 나는 세로 스크롤 비행 슈팅 게임이에요. 조종사 넷 중 하나를 골라 무인 함대와 보스를 상대하고, 스토리, 무한 모드, 3분 출격과 오늘의 출격을 할 수 있어요. 터치나 키보드로 기체를 움직이고 폭탄과 필살기를 써요. 탄막 슈팅, 비행기 게임.">
 <meta name="claude:viewport-fit-sides" content="cover">
 <style>
 /* Black Han Sans, Gowun Dodum: SIL Open Font License 1.1 (fonts_dl/OFL_*.txt); subset to the characters this game uses */
@@ -7320,7 +7321,7 @@ function makeShooter() {
   }
   const finalPlane = () => refitPlane(camp.endPlane !== undefined ? camp.endPlane : camp.orig);
   function setPlane(def) {
-    def = withLivery(def);
+    def = camp.daily ? withDailyLivery(def) : withLivery(def);
     P = PLANES.includes(def) ? def : Object.assign({}, def, { pilot: def.pilot || PLANES[camp.orig].pilot });
     if (camp.endless && Save.settings.endlessPilot !== P.pilot.id) Save.set('endlessPilot', P.pilot.id);
     const hp = Math.max(2, P.hp + D.hpBonus);
@@ -10110,7 +10111,7 @@ function renderDailyPick(c) {
     const pl = dailyPlane(c) || PLANES[0];
     // a recovered craft shows its own name only (its pilot is just who flies it); a pilot plane keeps the pilot's name as on the setup screen
     $('dailyPlaneName').textContent = c.craft ? pl.name : pl.name + ' · ' + (PLANES[c.pilot] || PLANES[0]).pilot.name;
-    const lv = curLivery(), plv = c.craft ? withLivery(pl) : lv.col ? { look: Object.assign({}, pl.look, lv.col) } : pl;
+    const plv = withDailyLivery(pl);   // the same livery it will fly in
     try { drawCraftPreview($('dailyPlaneCv'), plv, true); } catch (e) {}
     const note = $('dailyPlaneNote'), trial = dailyTrial(c);
     note.textContent = trial ? '오늘만 체험 · 회수 작전에서 얻을 수 있어요' : '오늘은 이 기체로만 출격해요 · 난이도 일반';
@@ -10214,6 +10215,13 @@ function withLivery(def) {
   }
   const lv = curLivery();
   return lv.col ? Object.assign({}, def, { look: Object.assign({}, def.look, lv.col) }) : def;
+}
+// 오늘의 출격: the livery picked in 출격 일지 goes on the day's plane, a recovered craft included (as a colour wash);
+// with '기본' picked, a craft keeps the livery it was given in the endless hangar
+function withDailyLivery(def) {
+  if (!def || !def.look || def.look.kind !== 'craft') return withLivery(def);
+  const lv = curLivery();
+  return lv.tint ? Object.assign({}, def, { look: liveryLook(def.look, lv) }) : withLivery(def);
 }
 const liveryLook = (look, l) => (look.kind === 'craft' ? Object.assign({}, look, l.tint ? { tint: l.tint, glow: !!(l.col && l.col.glow) } : {}) : Object.assign({}, look, l.col || {}));
 function unlockedNames(c) { return LIVERIES.filter(l => l.need && livOpen(l, c)).map(l => l.name + ' 도색').concat(EMBLEMS.filter(e => embOpen(e, c)).map(e => e.name + ' 엠블럼')); }
